@@ -10,9 +10,11 @@ import {
 import { useDoc } from "@/store/useDoc"
 import { useUI } from "@/store/useUI"
 import { toast } from "@/components/ui/toast"
+import { cn } from "@/lib/utils"
 import type {
   Bounds,
   Element,
+  ImageElement,
   LineElement,
   ShapeElement,
   StrokeElement,
@@ -41,7 +43,9 @@ import {
   rotateElementAbout,
   scaleElementAbout,
   translateElement,
+  uniformScales,
 } from "@/lib/transform"
+import { panImageCrop, resizeImageCrop } from "@/lib/crop"
 import { uid } from "@/lib/id"
 import { expandToGroups } from "@/lib/groups"
 import {
@@ -64,6 +68,7 @@ type Interaction =
   | { mode: "pan"; lastClient: Point }
   | { mode: "marquee"; startWorld: Point; additive: boolean }
   | { mode: "move"; startWorld: Point; originals: Element[]; pushed: boolean }
+  | { mode: "crop-pan"; startWorld: Point; original: ImageElement; pushed: boolean }
   | { mode: "resize"; handle: string; originals: Element[]; pushed: boolean }
   | {
       mode: "rotate"
@@ -107,6 +112,13 @@ const LONG_PRESS_MS = 1000
 /** How far (screen px) a finger may move before a long-press is cancelled. */
 const TOUCH_MOVE_THRESHOLD = 8
 
+/** Shift on desktop; the Uniform toggle on mobile. Locks aspect while resizing or drawing. */
+function aspectLocked(e: { shiftKey: boolean }): boolean {
+  if (e.shiftKey) return true
+  const ui = useUI.getState()
+  return ui.isMobile && ui.uniformScale
+}
+
 export function Canvas() {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -122,6 +134,10 @@ export function Canvas() {
   const tool = useUI((s) => s.tool)
   const selectedIds = useUI((s) => s.selectedIds)
   const editingTextId = useUI((s) => s.editingTextId)
+  const isMobile = useUI((s) => s.isMobile)
+  const uniformScale = useUI((s) => s.uniformScale)
+  const croppingId = useUI((s) => s.croppingId)
+  const presenting = useUI((s) => s.presenting)
   const zoomRequest = useUI((s) => s.zoomRequest)
   const gridEnabled = useUI((s) => s.gridEnabled)
 
@@ -144,6 +160,12 @@ export function Canvas() {
     },
     [getScreen]
   )
+
+  useEffect(() => {
+    if (!croppingId) return
+    const el = elements.find((item) => item.id === croppingId)
+    if (!el || el.type !== "image") useUI.getState().setCropping(null)
+  }, [croppingId, elements])
 
   const setSceneRoot = useCallback((node: SVGGElement | null) => {
     registerSceneRoot(node)
@@ -404,6 +426,19 @@ export function Canvas() {
             startResizeOrRotate(handleEl.dataset.handle, world)
           } else if (elementEl?.dataset.elementId) {
             const id = elementEl.dataset.elementId
+            if (ui.croppingId === id) {
+              const cropping = useDoc.getState().elements.find((el) => el.id === id)
+              if (cropping?.type === "image" && !cropping.locked) {
+                interaction.current = {
+                  mode: "crop-pan",
+                  startWorld: world,
+                  original: structuredClone(cropping),
+                  pushed: false,
+                }
+                e.currentTarget.setPointerCapture(e.pointerId)
+                break
+              }
+            }
             const additive = e.shiftKey || e.metaKey || e.ctrlKey
             // Alt picks a single member out of a group; otherwise the group
             // selects as one object.
@@ -451,6 +486,11 @@ export function Canvas() {
                   interaction.current = null
                   e.preventDefault()
                   useUI.getState().setEditingText(id)
+                } else if (tapped && tapped.type === "image" && !tapped.locked && !tapped.hidden) {
+                  interaction.current = null
+                  e.preventDefault()
+                  const uiNow = useUI.getState()
+                  uiNow.setCropping(uiNow.croppingId === id ? null : id)
                 }
               }
             }
@@ -660,6 +700,17 @@ export function Canvas() {
           setMarquee({ start: ia.startWorld, end: world })
           break
         }
+        case "crop-pan": {
+          const dx = world.x - ia.startWorld.x
+          const dy = world.y - ia.startWorld.y
+          if (!ia.pushed && Math.hypot(dx, dy) > 1) {
+            useDoc.getState().pushHistory()
+            ia.pushed = true
+          }
+          const next = panImageCrop(ia.original, dx, dy)
+          useDoc.getState().updateElements([next.id], () => next)
+          break
+        }
         case "move": {
           const dx = world.x - ia.startWorld.x
           const dy = world.y - ia.startWorld.y
@@ -683,6 +734,15 @@ export function Canvas() {
           if (!ia.pushed) {
             useDoc.getState().pushHistory()
             ia.pushed = true
+          }
+          const cropping =
+            ia.originals.length === 1 &&
+            ia.originals[0].type === "image" &&
+            ia.originals[0].id === useUI.getState().croppingId
+          if (cropping) {
+            applyResize(ia, world, e, false)
+            setSnapIndicator(null)
+            break
           }
           let target = world
           let snap: SnapResult | null = null
@@ -732,12 +792,11 @@ export function Canvas() {
           break
         }
         case "draw-shape": {
-          const snap = getSnap([world], [], e.altKey)
-          const corner = snappedPoint(world, snap)
+          const lock = aspectLocked(e)
+          const snap = lock ? null : getSnap([world], [], e.altKey)
+          const corner = lock ? world : snappedPoint(world, snap)
           setSnapIndicator(toIndicator(snap))
-          setDraft(
-            makeShapeDraft(ia.startWorld, corner, e.shiftKey && !snap, useUI.getState().defaults)
-          )
+          setDraft(makeShapeDraft(ia.startWorld, corner, lock, useUI.getState().defaults))
           break
         }
         case "draw-line": {
@@ -878,6 +937,10 @@ export function Canvas() {
       if (el.type === "text") {
         e.preventDefault()
         useUI.getState().setEditingText(el.id)
+      } else if (el.type === "image") {
+        e.preventDefault()
+        const ui = useUI.getState()
+        ui.setCropping(ui.croppingId === el.id ? null : el.id)
       }
     },
     []
@@ -970,7 +1033,12 @@ export function Canvas() {
             ))}
           <g ref={setSceneRoot}>
             {elements.map((el) => (
-              <ElementView key={el.id} el={el} editing={el.id === editingTextId} />
+              <ElementView
+                key={el.id}
+                el={el}
+                editing={el.id === editingTextId}
+                cropping={el.id === croppingId}
+              />
             ))}
             {draft && <ElementView el={draft} />}
           </g>
@@ -1089,6 +1157,21 @@ export function Canvas() {
         </div>
       )}
       <TextEditor />
+      {isMobile && !presenting && (tool === "shape" || selectedIds.length > 0) && (
+        <button
+          type="button"
+          aria-pressed={uniformScale}
+          onClick={() => useUI.getState().setUniformScale(!uniformScale)}
+          className={cn(
+            "absolute left-1/2 top-[4.5rem] z-30 -translate-x-1/2 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg backdrop-blur-md",
+            uniformScale
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-border bg-background/85 text-muted-foreground hover:text-foreground"
+          )}
+        >
+          Uniform
+        </button>
+      )}
       <input
         ref={fileInputRef}
         type="file"
@@ -1284,11 +1367,7 @@ function scaleFromHandle(
   const origY = ay === -1 ? b.y : ay === 1 ? b.y + b.height : b.y + b.height / 2
   let sx = ax !== 0 ? (world.x - anchor.x) / (origX - anchor.x || 1) : 1
   let sy = ay !== 0 ? (world.y - anchor.y) / (origY - anchor.y || 1) : 1
-  if (shift) {
-    const s = (Math.abs(sx) + Math.abs(sy)) / 2 || 1
-    sx = sx < 0 ? -s : s
-    sy = sy < 0 ? -s : s
-  }
+  if (shift) ({ sx, sy } = uniformScales(sx, sy, ax, ay))
   return scaleElementAbout(el, anchor, sx, sy)
 }
 
@@ -1299,9 +1378,12 @@ function resizeSelection(
   e: ReactPointerEvent,
   snapped: boolean
 ): Element[] | null {
-  const opts = { shift: e.shiftKey, alt: e.altKey }
+  const opts = { shift: aspectLocked(e), alt: e.altKey }
   if (ia.originals.length === 1) {
     const el = ia.originals[0]
+    if (el.type === "image" && el.id === useUI.getState().croppingId) {
+      return [resizeImageCrop(el, ia.handle, world)]
+    }
     if (el.type === "line" && (ia.handle === "line-start" || ia.handle === "line-end")) {
       const other = ia.handle === "line-start" ? { x: el.x2, y: el.y2 } : { x: el.x1, y: el.y1 }
       let end = world
@@ -1319,7 +1401,7 @@ function resizeSelection(
       return [next]
     }
     if (el.type === "stroke")
-      return [scaleFromHandle(el, ia.handle, world, e.shiftKey, e.altKey)]
+      return [scaleFromHandle(el, ia.handle, world, opts.shift, e.altKey)]
     if (el.type === "line") return null
     return [resizeBox(el, ia.handle, world, opts)]
   }
@@ -1333,11 +1415,7 @@ function resizeSelection(
   const origY = ay === -1 ? b.y : ay === 1 ? b.y + b.height : b.y + b.height / 2
   let sx = ax !== 0 ? (world.x - anchor.x) / (origX - anchor.x || 1) : 1
   let sy = ay !== 0 ? (world.y - anchor.y) / (origY - anchor.y || 1) : 1
-  if (e.shiftKey) {
-    const s = (Math.abs(sx) + Math.abs(sy)) / 2 || 1
-    sx = sx < 0 ? -s : s
-    sy = sy < 0 ? -s : s
-  }
+  if (opts.shift) ({ sx, sy } = uniformScales(sx, sy, ax, ay))
   const map = new Map(ia.originals.map((el) => [el.id, el]))
   return ia.originals.map((el) => {
     const base = map.get(el.id)

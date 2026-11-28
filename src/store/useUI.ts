@@ -57,6 +57,10 @@ interface UIState {
     penVariant: PenVariant;
     selectedIds: string[];
     editingTextId: string | null;
+    /** Mobile stand-in for Shift: lock aspect while resizing or drawing a shape. */
+    uniformScale: boolean;
+    /** Image being cropped. Handles change the window; dragging pans the photo. */
+    croppingId: string | null;
     defaults: Defaults;
     layersOpen: boolean;
     exportBackground: ExportBackground;
@@ -86,6 +90,8 @@ interface UIState {
     toggleSelection: (id: string) => void;
     clearSelection: () => void;
     setEditingText: (id: string | null) => void;
+    setUniformScale: (on: boolean) => void;
+    setCropping: (id: string | null) => void;
     setDefaults: (patch: Partial<Defaults>) => void;
     setLayersOpen: (open: boolean) => void;
     setExportBackground: (b: ExportBackground) => void;
@@ -234,6 +240,8 @@ export const useUI = create<UIState>((set, get) => ({
     penVariant: "pen",
     selectedIds: [],
     editingTextId: null,
+    uniformScale: false,
+    croppingId: null,
     defaults: initialDefaults,
     layersOpen: false,
     exportBackground: initialExport.background ?? "theme",
@@ -258,21 +266,45 @@ export const useUI = create<UIState>((set, get) => ({
         storeTheme(next);
         set({ theme: next });
     },
-    setTool: (t) => set({ tool: t, editingTextId: null }),
+    setTool: (t) =>
+        set((s) => ({
+            tool: t,
+            editingTextId: null,
+            croppingId: t === "select" ? s.croppingId : null,
+        })),
+
     setPenVariant: (v) => set({ penVariant: v, tool: "pen" }),
-    setSelection: (ids) => set({ selectedIds: ids }),
+    setSelection: (ids) =>
+        set((s) => ({
+            selectedIds: ids,
+            croppingId: s.croppingId && ids.includes(s.croppingId) ? s.croppingId : null,
+        })),
     addToSelection: (ids) =>
         set((s) => ({
             selectedIds: Array.from(new Set([...s.selectedIds, ...ids])),
         })),
     toggleSelection: (id) =>
-        set((s) => ({
-            selectedIds: s.selectedIds.includes(id)
+        set((s) => {
+            const selectedIds = s.selectedIds.includes(id)
                 ? s.selectedIds.filter((x) => x !== id)
-                : [...s.selectedIds, id],
+                : [...s.selectedIds, id];
+            return {
+                selectedIds,
+                croppingId:
+                    s.croppingId && selectedIds.includes(s.croppingId) ? s.croppingId : null,
+            };
+        }),
+    clearSelection: () => set({ selectedIds: [], croppingId: null }),
+    setEditingText: (id) => set({ editingTextId: id, croppingId: null }),
+    setUniformScale: (on) => set({ uniformScale: on }),
+    setCropping: (id) =>
+        set((s) => ({
+            croppingId: id,
+            tool: id ? "select" : s.tool,
+            editingTextId: null,
+            selectedIds: id && !s.selectedIds.includes(id) ? [id] : s.selectedIds,
         })),
-    clearSelection: () => set({ selectedIds: [] }),
-    setEditingText: (id) => set({ editingTextId: id }),
+
     setDefaults: (patch) =>
         set((s) => ({ defaults: { ...s.defaults, ...patch } })),
     setLayersOpen: (open) => set({ layersOpen: open }),

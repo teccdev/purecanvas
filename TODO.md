@@ -6,14 +6,10 @@
 > add parenthesized notes at the end if necessary.
 
 ## Critical
-- rounding, uniform scale don't work on (some?) shapes.
+
+(none)
 
 ## Current
-- fonts aren't loaded immediately when opening a design. All text uses default font until you trigger their loading by opening the font selector.
-- Add uniform scaling support to mobile
-- image cropping - native image crop support for placed images
-- text boxes should scale independently of their Size prop (--> text should be able to overflow out of the box)
-- Agents are having issues with icon names (esp. lucide. I think because of naming conventions.)
 ~ pixabay filters (addressed. Waiting on API access approval.)
 
 ## Later

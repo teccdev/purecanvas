@@ -5,6 +5,7 @@ import { catmullRomPath } from "@/lib/geometry"
 import { gradientId, linearGradientCoords } from "@/lib/gradient"
 import { shadowId } from "@/lib/shadow"
 import { shapePath } from "@/lib/shapes"
+import { imagePlacement } from "@/lib/crop"
 import { fontString, wrapText } from "@/lib/text"
 import type { Element, IconElement, ImageElement, LineElement, Shadow, ShapeElement, StrokeElement, SvgElement, TextElement } from "@/lib/types"
 import { uid } from "@/lib/id"
@@ -214,14 +215,16 @@ function ShapeView({ el }: { el: ShapeElement }) {
   )
 }
 
-function ImageView({ el }: { el: ImageElement }) {
+function ImageView({ el, cropping }: { el: ImageElement; cropping?: boolean }) {
   const url = useAssetUrl(el.assetId)
   const clipId = `clip-${el.id}`
   const outline = el.strokeWidth && el.strokeWidth > 0 && el.stroke
   const sw = outline ? el.strokeWidth! : 0
+  const place = imagePlacement(el)
+  const needsClip = el.radius > 0 || !!el.crop || !!cropping
   return (
     <>
-      {el.radius > 0 && (
+      {needsClip && (
         <defs>
           <clipPath id={clipId}>
             <rect width={el.width} height={el.height} rx={el.radius} ry={el.radius} />
@@ -229,16 +232,31 @@ function ImageView({ el }: { el: ImageElement }) {
         </defs>
       )}
       {url ? (
-        <image
-          x={0}
-          y={0}
-          width={el.width}
-          height={el.height}
-          href={url}
-          data-asset-id={el.assetId}
-          preserveAspectRatio="none"
-          clipPath={el.radius > 0 ? `url(#${clipId})` : undefined}
-        />
+        <>
+          {cropping && (
+            <image
+              x={place.x}
+              y={place.y}
+              width={place.width}
+              height={place.height}
+              href={url}
+              opacity={0.3}
+              preserveAspectRatio="none"
+              pointerEvents="none"
+              data-crop-preview=""
+            />
+          )}
+          <image
+            x={place.x}
+            y={place.y}
+            width={place.width}
+            height={place.height}
+            href={url}
+            data-asset-id={el.assetId}
+            preserveAspectRatio="none"
+            clipPath={needsClip ? `url(#${clipId})` : undefined}
+          />
+        </>
       ) : (
         <rect width={el.width} height={el.height} fill="rgba(127,127,127,0.15)" />
       )}
@@ -300,12 +318,12 @@ function SvgView({ el }: { el: SvgElement }) {
   )
 }
 
-function ElementInner({ el, editing }: { el: Element; editing?: boolean }) {
+function ElementInner({ el, editing, cropping }: { el: Element; editing?: boolean; cropping?: boolean }) {
   switch (el.type) {
     case "text":
       return <TextView el={el} editing={editing} />
     case "image":
-      return <ImageView el={el} />
+      return <ImageView el={el} cropping={cropping} />
     case "line":
       return <LineView el={el} />
     case "shape":
@@ -326,9 +344,11 @@ function BoxTransform({ el }: { el: Element }) {
 export const ElementView = memo(function ElementView({
   el,
   editing,
+  cropping,
 }: {
   el: Element
   editing?: boolean
+  cropping?: boolean
 }) {
   if (el.hidden) return null
   const isPointBased = el.type === "line" || el.type === "stroke"
@@ -344,7 +364,7 @@ export const ElementView = memo(function ElementView({
       style={{ pointerEvents: el.locked ? "none" : "auto" }}
     >
       {shadow && <ShadowFilter el={el} />}
-      <ElementInner el={el} editing={editing} />
+      <ElementInner el={el} editing={editing} cropping={cropping} />
       {!isPointBased && (
         <rect
           x={0}

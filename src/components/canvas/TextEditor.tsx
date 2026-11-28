@@ -24,6 +24,10 @@ export function TextEditor() {
       if (!node) return
       node.focus()
       node.setSelectionRange(node.value.length, node.value.length)
+      // Grow the on-screen textarea to fit existing content; the element box
+      // itself stays at its set size so text can overflow it.
+      node.style.height = "auto"
+      node.style.height = `${node.scrollHeight}px`
     })
     return () => cancelAnimationFrame(raf)
   }, [el?.id]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -54,14 +58,7 @@ export function TextEditor() {
         node.style.height = `${node.scrollHeight}px`
         useDoc.getState().updateElements([el.id], (item) =>
           item.id === el.id && item.type === "text"
-            ? {
-                ...item,
-                text: value,
-                // Keep the element box in sync with the textarea's content
-                // height so selection frames and tight-crop exports cover
-                // every wrapped line, not just the first one.
-                height: node.scrollHeight / camera.zoom,
-              }
+            ? { ...item, text: value }
             : item
         )
       }}

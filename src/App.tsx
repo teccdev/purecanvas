@@ -15,7 +15,7 @@ import { useAutosave } from "@/hooks/useAutosave";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useMobileViewport } from "@/hooks/useMobileViewport";
 import { bootstrapProject } from "@/lib/projects";
-import { ensureFontLoaded } from "@/lib/fonts";
+import { ensureElementFonts, ensureFontLoaded } from "@/lib/fonts";
 import { MobileWelcomeDialog } from "@/components/MobileWelcomeDialog";
 import { Presenter } from "@/components/Presenter";
 import { AiChat } from "@/components/AiChat";
@@ -55,11 +55,18 @@ export default function App() {
         booted = true;
         installPureCanvasAgent();
         ensureFontLoaded("Inter");
+        ensureElementFonts(useDoc.getState().elements);
         void bootstrapProject().catch((err: unknown) => {
             console.error("Failed to open workspace", err);
             setBootError(
                 err instanceof Error ? err.message : "Unknown storage error",
             );
+        });
+    }, []);
+
+    useEffect(() => {
+        return useDoc.subscribe((state, prev) => {
+            if (state.elements !== prev.elements) ensureElementFonts(state.elements);
         });
     }, []);
 

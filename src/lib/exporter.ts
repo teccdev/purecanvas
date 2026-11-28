@@ -168,14 +168,19 @@ function elementVisualBox(el: Element): {
   }
 
   // Wrapped text can overflow its box horizontally when a single unbreakable
-  // word is wider than the element (wrapText never splits words); expand the
-  // visual box so tight crops don't cut it off.
+  // word is wider than the element (wrapText never splits words), and
+  // vertically when the box is shorter than the wrapped lines (the box is
+  // independent of the text size). Expand the visual box so tight crops
+  // don't cut either off.
   let overflow = 0
+  let vOverflow = 0
   if (el.type === "text") {
     const font = fontString(el.fontWeight, el.fontSize, el.fontFamily)
-    for (const line of wrapText(el.text, font, el.width)) {
+    const lines = wrapText(el.text, font, el.width)
+    for (const line of lines) {
       if (line.width > el.width) overflow = Math.max(overflow, line.width - el.width)
     }
+    vOverflow = Math.max(0, lines.length * el.fontSize * el.lineHeight - el.height)
   }
 
   // Drop shadow (feDropShadow): stdDeviation = blur / 2, spreading ~3σ each way,
@@ -200,11 +205,16 @@ function elementVisualBox(el: Element): {
     }
   }
 
+  // A rotated box's overflow direction is unknowable in axis-aligned space,
+  // so apply the vertical overflow on every side; otherwise it only spills
+  // below the box.
+  const spill = el.type === "text" && el.rotation !== 0 ? vOverflow : 0
+
   return {
-    minX: minX - stroke - left - overflow,
-    minY: minY - stroke - top,
-    maxX: maxX + stroke + right + overflow,
-    maxY: maxY + stroke + bottom,
+    minX: minX - stroke - left - overflow - spill,
+    minY: minY - stroke - top - spill,
+    maxX: maxX + stroke + right + overflow + spill,
+    maxY: maxY + stroke + bottom + vOverflow,
   }
 }
 
@@ -257,6 +267,10 @@ export async function buildSvg(
     const id = node.getAttribute("data-element-id")
     if (!id || !keep.has(id)) node.remove()
   })
+
+  // The dimmed full-photo preview shown while cropping is an on-canvas aid;
+  // it must not end up in the exported file.
+  wrapper.querySelectorAll("image[data-crop-preview]").forEach((node) => node.remove())
 
   // Inline raster assets as data URLs so the SVG is self-contained.
   const images = Array.from(wrapper.querySelectorAll("image"))

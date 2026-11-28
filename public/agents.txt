@@ -39,7 +39,7 @@ Common: `x`, `y`, `width`, `height`, `rotation`, `opacity` (0–1), `name`, `hid
 - text: `text`, `fontFamily`, `fontSize`, `fontWeight`, `color`, `align` (`left` | `center` | `right`), `lineHeight`, `stroke`, `strokeWidth`
 - shape: `shape` (`rect` | `ellipse` | `triangle` | `diamond` | `star` | `hexagon`), `fill`, `gradient` (`type` `linear` | `radial`, `angle`, `stops` of `{offset, color}`), `stroke`, `strokeWidth`, `filled`, `radius`
 - line: `x1`, `y1`, `x2`, `y2`, `strokeWidth`, `color`, `arrowStart`, `arrowEnd`, `rounded`. The box is derived from the endpoints.
-- icon: `lib` (`lucide` | `material`), `name` (the icon identifier), `color`, `strokeWidth`, `filled`, `fill`, `rounded`
+- icon: `lib` (`lucide` | `material`), `name`, `color`, `strokeWidth`, `filled`, `fill`, `rounded`. Lucide names are PascalCase (`ArrowRight`). `arrow-right`, `arrow_right`, and `arrow right` are accepted and stored as `ArrowRight`. Material names are snake_case (`arrow_forward`); camelCase and kebab-case are accepted.
 - stroke: `points` (`{x, y, pressure?}` in world space), `color`, `strokeWidth`, `variant` (`pen` | `highlighter`). Move one with `x` and `y`; width, height, and rotation are not editable.
 - svg: `markup`, `viewBox`
 - image: `radius`, `stroke`, `strokeWidth`. Pixels stay in IndexedDB.

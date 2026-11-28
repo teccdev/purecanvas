@@ -668,6 +668,8 @@ export function PropertiesPanel() {
     const isMobile = useUI((s) => s.isMobile);
     const propertiesOpen = useUI((s) => s.propertiesOpen);
     const setPropertiesOpen = useUI((s) => s.setPropertiesOpen);
+    const croppingId = useUI((s) => s.croppingId);
+    const setCropping = useUI((s) => s.setCropping);
 
     const selected = elements.filter((el) => selectedIds.includes(el.id));
     const primary = selected[0];
@@ -1401,6 +1403,48 @@ export function PropertiesPanel() {
                                         });
                                     }}
                                 />
+                                <div className="flex items-center gap-2">
+                                    <Button
+                                        variant={
+                                            primary.type === "image" && croppingId === primary.id
+                                                ? "default"
+                                                : "secondary"
+                                        }
+                                        size="sm"
+                                        onClick={() => {
+                                            if (primary.type !== "image") return;
+                                            setCropping(
+                                                croppingId === primary.id ? null : primary.id,
+                                            );
+                                        }}
+                                    >
+                                        {primary.type === "image" && croppingId === primary.id
+                                            ? "Done"
+                                            : "Crop"}
+                                    </Button>
+                                    {primary.type === "image" && primary.crop && (
+                                        <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            onClick={() =>
+                                                patchSelected((el) => {
+                                                    if (el.type !== "image") return el;
+                                                    const next = { ...el };
+                                                    delete next.crop;
+                                                    return next as Element;
+                                                })
+                                            }
+                                        >
+                                            Reset
+                                        </Button>
+                                    )}
+                                </div>
+                                {primary.type === "image" && croppingId === primary.id && (
+                                    <p className="text-xs text-muted-foreground">
+                                        Drag the frame edges to crop; drag the photo to
+                                        reposition. Double-click to finish.
+                                    </p>
+                                )}
                             </Section>
                         )}
 

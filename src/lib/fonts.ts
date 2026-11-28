@@ -38,6 +38,21 @@ function fontKey(family: string, weights: number[]): string {
   return `${family}:${weights.join(",")}`
 }
 
+/** Load every text face used by a design. Safe to call on each document change. */
+export function ensureElementFonts(
+  elements: Array<{ type: string; fontFamily?: string; fontWeight?: number }>
+): void {
+  const seen = new Set<string>()
+  for (const el of elements) {
+    if (el.type !== "text" || !el.fontFamily) continue
+    const weight = el.fontWeight && el.fontWeight > 0 ? el.fontWeight : 400
+    const key = `${el.fontFamily}:${weight}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    ensureFontLoaded(el.fontFamily, [weight])
+  }
+}
+
 /** Load a Google Font into the current document (idempotent). */
 export function ensureFontLoaded(family: string, weights: number[] = [400]): void {
   const key = fontKey(family, weights)

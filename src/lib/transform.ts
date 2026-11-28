@@ -73,17 +73,30 @@ export function scaleElementAbout(
   const by = anchor.y + (el.y - anchor.y) * sy
   const bw = Math.max(1, el.width * sx)
   const bh = Math.max(1, el.height * sy)
-  if (el.type === "text") {
-    return {
-      ...el,
-      x: bx,
-      y: by,
-      width: bw,
-      height: bh,
-      fontSize: Math.max(2, el.fontSize * Math.max(Math.abs(sx), Math.abs(sy))),
-    }
-  }
   return { ...el, x: bx, y: by, width: bw, height: bh }
+}
+
+/** Apply a Shift-style aspect lock to per-axis scale factors. */
+export function uniformScales(
+  sx: number,
+  sy: number,
+  ax: number,
+  ay: number
+): { sx: number; sy: number } {
+  const sign = (n: number) => (n < 0 ? -1 : 1)
+  if (ax !== 0 && ay !== 0) {
+    const s = Math.max(Math.abs(sx), Math.abs(sy)) || 1
+    return { sx: sign(sx) * s, sy: sign(sy) * s }
+  }
+  if (ax !== 0) {
+    const s = Math.abs(sx) || 1
+    return { sx: sign(sx) * s, sy: sign(sy || 1) * s }
+  }
+  if (ay !== 0) {
+    const s = Math.abs(sy) || 1
+    return { sx: sign(sx || 1) * s, sy: sign(sy) * s }
+  }
+  return { sx, sy }
 }
 
 /**
@@ -215,7 +228,9 @@ export function resizeBox(
   let w = Math.max(MIN_SIZE, newRight - newLeft)
   let h = Math.max(MIN_SIZE, newBottom - newTop)
 
-  const uniform = el.type === "text" || (opts.shift && ax !== 0 && ay !== 0)
+  // Shift locks the box aspect from any handle. Text size stays on the
+  // Size property, so the glyphs can extend outside the box.
+  const uniform = opts.shift
   if (uniform) {
     let s = 1
     if (ax !== 0 && ay !== 0) s = Math.max(w / w0, h / h0)
@@ -256,16 +271,13 @@ export function resizeBox(
   const axisCenter: Point = { x: (newLeft + newRight) / 2, y: (newTop + newBottom) / 2 }
   const worldCenter = rotatePoint(axisCenter, center, theta)
 
-  const result: Record<string, unknown> = {
+  return {
+    ...el,
     x: worldCenter.x - w / 2,
     y: worldCenter.y - h / 2,
     width: w,
     height: h,
   }
-  if (el.type === "text") {
-    result.fontSize = Math.max(2, el.fontSize * Math.max(w / w0, h / h0))
-  }
-  return { ...el, ...result } as Element
 }
 
 export function boundsFixedAnchor(

@@ -18,9 +18,12 @@ the page, ask for one.
   (pen variants, shape kinds).
 - **Select & transform**: click or marquee select, then move, resize (8 grips)
   and rotate. Hold **Shift** to constrain (uniform scale / 45° snapping on
-  lines / 15° rotation), **Alt** to scale from the center.
-- **Text** with a rich set of Google Fonts; resizing changes the font size.
-- **Images** via file picker, drag-and-drop, or paste.
+  lines / 15° rotation), **Alt** to scale from the center. On mobile a
+  **Uniform** toggle replaces Shift for aspect-locked resizing.
+- **Text** with a rich set of Google Fonts; the box resizes independently of the
+  font size, and text can overflow the box.
+- **Images** via file picker, drag-and-drop, or paste; double-click (or the
+  properties panel) to crop — drag the frame edges and reposition the photo.
 - **Lines** with grips on both ends, optional arrowheads and adjustable weight.
 - **Shapes**: rectangle, ellipse, triangle, diamond, star, hexagon — hollow or
   filled, recolorable, with corner radius.

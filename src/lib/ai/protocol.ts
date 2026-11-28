@@ -2,7 +2,7 @@ import { normalizeArtboard } from "@/lib/artboard"
 import { createImageElement } from "@/lib/assets"
 import { boundsOfPoints } from "@/lib/geometry"
 import { dissolveSingletonGroups, remapGroupIds } from "@/lib/groups"
-import { sanitizeSvgMarkup } from "@/lib/icons"
+import { resolveLucideName, resolveMaterialName, sanitizeSvgMarkup } from "@/lib/icons"
 import { ensureFontLoaded } from "@/lib/fonts"
 import { uid } from "@/lib/id"
 import { translateElement } from "@/lib/transform"
@@ -108,7 +108,7 @@ Element fields:
 - text: text, fontFamily, fontSize, fontWeight, color, align (left|center|right), lineHeight, stroke, strokeWidth
 - shape: shape (rect|ellipse|triangle|diamond|star|hexagon), fill, gradient {type:linear|radial, angle, stops:[{offset, color}]}, stroke, strokeWidth, filled, radius
 - line: x1, y1, x2, y2, strokeWidth, color, arrowStart, arrowEnd, rounded. The box is derived from the endpoints.
-- icon: lib (lucide|material), name, color, strokeWidth, filled, fill, rounded
+- icon: lib (lucide|material), name, color, strokeWidth, filled, fill, rounded. Lucide names are PascalCase (ArrowRight); kebab-case, snake_case, and spaces are accepted. Material names are snake_case (arrow_forward).
 - stroke: points [{x, y, pressure?}] in world space, color, strokeWidth, variant (pen|highlighter). A stroke longer than ${STROKE_SAMPLE_AT} points is sampled (first 8 and last 4). Omit points from a patch unless you intend to replace the whole stroke.
 - svg: markup, viewBox. Scripts, foreignObject, event handlers, and remote URLs are removed.
 - image: radius, stroke, strokeWidth. Pixels stay in the browser; use the image operation to add one. Do not invent assetId.
@@ -574,6 +574,15 @@ function applyPatch(el: Element, patch: Record<string, unknown>): string | null 
     if (!fieldAllowed(el.type, key)) return `Unknown field "${key}".`
     const problem = assignField(el, key, value)
     if (problem) return problem
+  }
+  if (el.type === "icon" && ("name" in patch || "lib" in patch)) {
+    const resolved = el.lib === "lucide" ? resolveLucideName(el.name) : resolveMaterialName(el.name)
+    if (!resolved) {
+      return el.lib === "lucide"
+        ? "Unknown Lucide icon. Use a PascalCase name such as ArrowRight."
+        : "Unknown Material icon name."
+    }
+    el.name = resolved
   }
   return null
 }

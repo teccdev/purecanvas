@@ -4,10 +4,62 @@ export const LUCIDE_NAMES: string[] = Object.keys(lucideIcons).sort((a, b) =>
   a.localeCompare(b)
 )
 
-export function getLucideIcon(name: string): LucideIcon | undefined {
+function lucideByName(name: string): LucideIcon | undefined {
   const icons = lucideIcons as Record<string, LucideIcon>
   // Guard against prototype keys like "__proto__" / "constructor".
   return Object.prototype.hasOwnProperty.call(icons, name) ? icons[name] : undefined
+}
+
+let lucideCanon: Map<string, string> | null = null
+
+function lucideKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "")
+}
+
+function lucideCanonical(name: string): string | null {
+  if (!lucideCanon) {
+    lucideCanon = new Map()
+    for (const key of LUCIDE_NAMES) lucideCanon.set(lucideKey(key), key)
+  }
+  return lucideCanon.get(lucideKey(name)) ?? null
+}
+
+/**
+ * Lucide's component names are PascalCase (`ArrowRight`). Agents often send
+ * kebab-case, snake_case, or spaces. Returns the exported name, or null.
+ */
+export function resolveLucideName(input: string): string | null {
+  const trimmed = input.trim().replace(/^lucide[:/-]/i, "")
+  if (!trimmed) return null
+  const exact = lucideByName(trimmed)
+  if (exact) return trimmed
+  const direct = lucideCanonical(trimmed)
+  if (direct) return direct
+  const withoutSuffix = trimmed.replace(/icon$/i, "").replace(/[-_\s]+$/g, "")
+  if (!withoutSuffix || withoutSuffix === trimmed) return null
+  if (lucideByName(withoutSuffix)) return withoutSuffix
+  return lucideCanonical(withoutSuffix)
+}
+
+export function getLucideIcon(name: string): LucideIcon | undefined {
+  const resolved = resolveLucideName(name)
+  return resolved ? lucideByName(resolved) : undefined
+}
+
+/** Material names are snake_case (`arrow_forward`). CamelCase and kebab-case are accepted. */
+export function resolveMaterialName(input: string): string | null {
+  const snake = input
+    .trim()
+    .replace(/^material[:/-]/i, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[\s-]+/g, "_")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, "")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "")
+  if (!snake || !MATERIAL_NAME_RE.test(snake)) return null
+  const flat = snake.replace(/_/g, "")
+  return MATERIAL_NAMES.find((name) => name.replace(/_/g, "") === flat) ?? snake
 }
 
 export interface MaterialIconData {

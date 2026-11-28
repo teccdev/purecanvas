@@ -53,6 +53,11 @@ export interface ImageElement extends ElementBase {
   naturalWidth: number
   naturalHeight: number
   radius: number
+  /**
+   * Visible window in source pixels. Omitted means the whole image.
+   * The element box is this window, placed and scaled on the canvas.
+   */
+  crop?: { x: number; y: number; width: number; height: number }
   /** Outline color. Unused when `strokeWidth` is 0 or omitted. */
   stroke?: string
   strokeWidth?: number

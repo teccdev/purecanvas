@@ -4,13 +4,25 @@ import { clientIp, isQuotaDeny, takeFreeSlot } from './quota.js'
 
 export const FREE_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
-const MAX_BODY_BYTES = 220_000
+const MAX_BODY_BYTES = 6_000_000
 const MAX_MESSAGES = 12
 const PROVIDER_TIMEOUT_MS = 45_000
 
+interface ChatTextPart {
+  type: 'text'
+  text: string
+}
+
+interface ChatImagePart {
+  type: 'image_url'
+  image_url: { url: string }
+}
+
+type ChatContent = string | Array<ChatTextPart | ChatImagePart>
+
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: ChatContent
 }
 
 function header(value: string | string[] | undefined): string {
@@ -60,6 +72,38 @@ async function readBody(req: IncomingMessage): Promise<string> {
   })
 }
 
+const DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/
+const MAX_IMAGE_PART_CHARS = 3_000_000
+const MAX_PARTS = 4
+
+function parseContent(value: unknown, role: ChatMessage['role']): ChatContent | null {
+  if (typeof value === 'string') {
+    const max = role === 'system' ? 120_000 : 8_000
+    return value.length > max ? null : value
+  }
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PARTS) return null
+  if (role === 'system') return null
+  const parts: Array<ChatTextPart | ChatImagePart> = []
+  for (const part of value) {
+    if (!part || typeof part !== 'object') return null
+    const raw = part as Record<string, unknown>
+    if (raw.type === 'text') {
+      if (typeof raw.text !== 'string' || raw.text.length > 8_000) return null
+      parts.push({ type: 'text', text: raw.text })
+    } else if (raw.type === 'image_url') {
+      const image = raw.image_url
+      if (!image || typeof image !== 'object') return null
+      const url = (image as { url?: unknown }).url
+      if (typeof url !== 'string' || url.length > MAX_IMAGE_PART_CHARS) return null
+      if (!DATA_IMAGE_RE.test(url)) return null
+      parts.push({ type: 'image_url', image_url: { url } })
+    } else {
+      return null
+    }
+  }
+  return parts
+}
+
 function parseMessages(value: unknown): ChatMessage[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MESSAGES) return null
   const messages: ChatMessage[] = []
@@ -68,12 +112,20 @@ function parseMessages(value: unknown): ChatMessage[] | null {
     const role = (item as { role?: unknown }).role
     const content = (item as { content?: unknown }).content
     if (role !== 'system' && role !== 'user' && role !== 'assistant') return null
-    if (typeof content !== 'string') return null
-    const max = role === 'system' ? 120_000 : 8_000
-    if (content.length > max) return null
-    messages.push({ role, content })
+    const parsed = parseContent(content, role)
+    if (!parsed) return null
+    messages.push({ role, content: parsed })
   }
   return messages
+}
+
+/** The text of a message, for the abuse hash only. */
+function messageText(content: ChatContent): string {
+  if (typeof content === 'string') return content
+  return content
+    .filter((part): part is ChatTextPart => part.type === 'text')
+    .map((part) => part.text)
+    .join(' ')
 }
 
 function isPrivateIp(ip: string): boolean {
@@ -224,7 +276,8 @@ export async function handleAiChat(req: IncomingMessage, res: ServerResponse): P
       sendJson(res, 503, { error: 'Free AI is not configured.' })
       return
     }
-    const userText = [...messages].reverse().find((message) => message.role === 'user')?.content ?? ''
+    const lastUser = [...messages].reverse().find((message) => message.role === 'user')
+    const userText = lastUser ? messageText(lastUser.content) : ''
     let slot: Awaited<ReturnType<typeof takeFreeSlot>>
     try {
       slot = await takeFreeSlot(clientIp(req), userText)

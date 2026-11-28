@@ -17,6 +17,8 @@ const result = await window.purecanvas.apply(ops)
 
 Coordinates are world units. `x` and `y` are the top-left of an element's box. Later elements paint on top. Omit `id` to have one assigned. An id must match `^[A-Za-z0-9_-]{1,40}$`.
 
+Every element in the scene has a `layer` index: 0 is the bottom, the highest index paints on top. Set `layer` in an update patch, or on an add operation, to control overlap (for example, put a full-frame background at layer 0). Setting a layer moves only that element; members of a group are separate elements and each has its own layer.
+
 ## Operations
 
 - `{"op":"update","id":"...","patch":{}}`
@@ -29,8 +31,9 @@ Coordinates are world units. `x` and `y` are the top-left of an element's box. L
 - `{"op":"artboard","patch":{"enabled":true,"x":0,"y":0,"width":1920,"height":1080,"background":"#ffffff","slides":false,"slideCount":1,"slideAxis":"horizontal"}}`
 - `{"op":"svg","markup":"<svg viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"40\"/></svg>","x":0,"y":0,"width":240,"height":180}`
 - `{"op":"image","href":"https://example.com/image.png","x":0,"y":0,"width":320,"height":180}` — `href` is `https` or `data:image/...`. The browser fetches and stores it. Do not invent `assetId`.
+- `{"op":"view","target":"canvas"}` or `{"op":"view","target":"image","id":"..."}` — in the in-app chat, asks to see a rendered picture of the whole design or of one image element before you continue. Request at most two views per message. `window.purecanvas.apply` ignores this operation.
 
-`add` can also use `{"op":"add","element":{...}}`. `id` may be passed instead of `ids` for a single element.
+`add` can also use `{"op":"add","element":{...}}`. `id` may be passed instead of `ids` for a single element. `layer` may be placed next to `op` on an add.
 
 ## Fields
 

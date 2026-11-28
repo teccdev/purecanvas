@@ -68,7 +68,8 @@ const ARTBOARD_FIELDS = new Set([
 ])
 
 export interface Scene {
-  elements: Element[]
+  /** Painting order: `layer` 0 is the bottom element. */
+  elements: Array<Element & { layer: number }>
   artboard: Artboard
   camera: Camera
 }
@@ -92,8 +93,8 @@ At most ${MAX_OPS} operations. Do not invent fields. Locked elements cannot be e
 Coordinates are world units. Later elements paint on top. Ids are strings you may omit on create.
 
 Operations:
-- {"op":"update","id":"...","patch":{}} — patch stored fields of that element
-- {"op":"add","type":"text|shape|line|icon|stroke", ...fields} — omitted style fields use the current tool defaults
+- {"op":"update","id":"...","patch":{}} — patch stored fields of that element. Include layer to reorder it.
+- {"op":"add","type":"text|shape|line|icon|stroke", ...fields} — omitted style fields use the current tool defaults. layer / width / height / x / y are accepted.
 - {"op":"remove","ids":["..."]}
 - {"op":"duplicate","ids":["..."]}
 - {"op":"reorder","ids":["..."],"dir":"up|down|top|bottom"}
@@ -102,6 +103,9 @@ Operations:
 - {"op":"artboard","patch":{"width":1920,"height":1080,"background":"#ffffff","slides":false,"slideCount":1,"slideAxis":"horizontal"}}
 - {"op":"svg","markup":"<svg viewBox=\\"0 0 100 100\\">...</svg>","x":0,"y":0,"width":240,"height":180}
 - {"op":"image","href":"https://... or data:image/...","x":0,"y":0,"width":320,"height":180}
+- {"op":"view","target":"canvas"} or {"op":"view","target":"image","id":"..."} — ask to see a rendered picture of the whole design or of one image element before deciding edits. The in-app chat attaches it; you may request at most two views.
+
+Layers: each element in the scene has a layer index. 0 is the bottom, the highest index paints on top. Use layer in an update patch or an add operation to control overlap (for example, put a background at layer 0).
 
 Element fields:
 - common: x, y, width, height, rotation, opacity (0-1), name, hidden, locked, shadow {color, blur, offsetX, offsetY, opacity}, groupName
@@ -594,10 +598,17 @@ function applyUpdate(elements: Element[], id: unknown, patch: Record<string, unk
   const current = elements[index]
   if (current.locked) return "That element is locked."
   if (Object.keys(patch).length === 0) return "Update needs a patch."
+  // `layer` is paint order, not a stored field: it moves the element and is
+  // stripped before the normal patch is applied.
+  const hasLayer = "layer" in patch
+  const layerValue = hasLayer ? num(patch.layer, 0, 100_000) : null
+  if (hasLayer && layerValue == null) return "Invalid layer."
+  const stored = { ...patch }
+  delete stored.layer
   const before = JSON.stringify(current)
   let next = structuredClone(current)
   const strokeOrigin = next.type === "stroke" ? { x: next.x, y: next.y } : null
-  const problem = applyPatch(next, { ...patch })
+  const problem = applyPatch(next, stored)
   if (problem) return problem
   if (next.type === "line") next = finishLine(current as LineElement, next, patch)
   if (next.type === "stroke") {
@@ -613,8 +624,13 @@ function applyUpdate(elements: Element[], id: unknown, patch: Record<string, unk
     }
   }
   if (next.type === "text") ensureFontLoaded(next.fontFamily, [next.fontWeight])
-  if (JSON.stringify(next) === before) return "noop"
+  const target = layerValue == null ? index : Math.min(Math.floor(layerValue), elements.length - 1)
+  if (JSON.stringify(next) === before && target === index) return "noop"
   elements[index] = next
+  if (target !== index) {
+    const [moved] = elements.splice(index, 1)
+    elements.splice(target, 0, moved)
+  }
   if ("groupName" in patch && next.groupId) {
     for (let i = 0; i < elements.length; i++) {
       if (elements[i].groupId === next.groupId) {
@@ -657,7 +673,7 @@ function summarize(el: Element): Element {
 export function getScene(): Scene {
   const doc = useDoc.getState()
   return {
-    elements: doc.elements.map((el) => summarize(structuredClone(el))),
+    elements: doc.elements.map((el, layer) => ({ ...summarize(structuredClone(el)), layer })),
     artboard: structuredClone(doc.artboard),
     camera: { ...doc.camera },
   }
@@ -764,6 +780,8 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
       fail(index, "Each operation needs an op name.")
       continue
     }
+    // `view` is handled by the in-app chat loop, never by applyOps.
+    if (raw.op === "view") continue
     if (raw.op === "update") {
       const patch = isRecord(raw.patch) ? raw.patch : omit(raw, ["op", "id"])
       const result = applyUpdate(elements, raw.id, patch)
@@ -773,13 +791,20 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
       continue
     }
     if (raw.op === "add") {
-      const source = isRecord(raw.element) ? raw.element : omit(raw, ["op"])
+      const source = isRecord(raw.element) ? raw.element : omit(raw, ["op", "layer"])
       const built = buildElement(source, elements)
       if (typeof built === "string") {
         fail(index, built)
         continue
       }
-      elements.push(built)
+      const hasLayer = "layer" in raw
+      const layerValue = hasLayer ? num(raw.layer, 0, 100_000) : null
+      if (hasLayer && layerValue == null) {
+        fail(index, "Invalid layer.")
+        continue
+      }
+      if (layerValue == null) elements.push(built)
+      else elements.splice(Math.min(Math.floor(layerValue), elements.length), 0, built)
       createdIds.push(built.id)
       selection = [...(selection ?? []), built.id]
       changed()

@@ -70,7 +70,7 @@ export function AiChat() {
         setBusy(true);
         setResult("Editing…");
         try {
-            const outcome = await sendAiEdit(message);
+            const outcome = await sendAiEdit(message, (status) => setResult(status));
             setResult(outcome.status);
             if (outcome.ok) setDraft("");
         } catch {

@@ -26,9 +26,12 @@ await window.purecanvas.apply([
 ```
 
 `apply` takes an operations array, `{ say, ops }`, or one operation object.
-It works even when the Edit with AI chat is turned off. Do not write the
-project's IndexedDB records directly: the app does not observe external writes
-and autosave can overwrite them. Field lists and examples:
+It works even when the Edit with AI chat is turned off. Elements carry a `layer`
+index (0 = bottom); set it in an update patch or on an add to prevent unwanted
+overlap. In the in-app chat only, a `{"op":"view"}` operation asks for a rendered
+image of the design or of a placed image. Do not write the project's IndexedDB
+records directly: the app does not observe external writes and autosave can
+overwrite them. Field lists and examples:
 [agents.txt](https://www.purecanvas.app/agents.txt).
 
 ## Agents

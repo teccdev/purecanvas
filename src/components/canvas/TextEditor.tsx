@@ -49,12 +49,21 @@ export function TextEditor() {
       spellCheck={false}
       onChange={(e) => {
         const value = e.target.value
-        useDoc.getState().updateElements([el.id], (item) =>
-          item.id === el.id && item.type === "text" ? { ...item, text: value } : item
-        )
         const node = e.target
         node.style.height = "auto"
         node.style.height = `${node.scrollHeight}px`
+        useDoc.getState().updateElements([el.id], (item) =>
+          item.id === el.id && item.type === "text"
+            ? {
+                ...item,
+                text: value,
+                // Keep the element box in sync with the textarea's content
+                // height so selection frames and tight-crop exports cover
+                // every wrapped line, not just the first one.
+                height: node.scrollHeight / camera.zoom,
+              }
+            : item
+        )
       }}
       onBlur={commit}
       onKeyDown={(e) => {

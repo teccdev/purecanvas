@@ -19,6 +19,7 @@ import { unionBounds } from "@/lib/geometry";
 import { ProjectsDialog } from "./ProjectsDialog";
 import { ExportMenu } from "./ExportMenu";
 import { ArtboardMenu } from "./ArtboardMenu";
+import { SettingsDialog } from "./SettingsDialog";
 import { toast } from "@/components/ui/toast";
 
 export function TopBar() {
@@ -181,6 +182,7 @@ export function TopBar() {
             </Button>
             <ProjectsDialog />
             <ArtboardMenu />
+            <SettingsDialog />
             <Button
                 variant="default"
                 size={isMobile ? "icon-sm" : "sm"}

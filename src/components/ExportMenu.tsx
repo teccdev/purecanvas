@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
+  AlertTriangle,
   Check,
   ClipboardCopy,
   Download,
@@ -9,7 +10,7 @@ import {
   ImageDown,
   Loader2,
 } from "lucide-react"
-import { zipSync } from "fflate"
+import { zip } from "fflate"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -109,9 +110,15 @@ function slideChoiceValue(slide: ExportSlide, count: number): string {
   return String(Math.min(Math.max(0, slide), count - 1))
 }
 
-function zipBlob(files: Record<string, Uint8Array>): Blob {
-  const zipped = zipSync(files)
-  return new Blob([zipped.buffer as ArrayBuffer], { type: "application/zip" })
+/** Zip off the main thread (fflate's async API uses workers) so bundling
+ * many slides doesn't freeze the UI at the end of an export. */
+function zipBlob(files: Record<string, Uint8Array>): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    zip(files, (err, zipped) => {
+      if (err) reject(err)
+      else resolve(new Blob([zipped.buffer as ArrayBuffer], { type: "application/zip" }))
+    })
+  })
 }
 
 function ExportPreview() {
@@ -289,6 +296,7 @@ export function ExportMenu() {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
+  const [statusError, setStatusError] = useState(false)
 
   // The "Canvas area" scope collapses to "Whole design" when no canvas is set.
   const scope = activeScope(exportScope, artboard)
@@ -306,10 +314,12 @@ export function ExportMenu() {
   const run = async (fn: () => Promise<string>) => {
     setBusy(true)
     setStatus(null)
+    setStatusError(false)
     try {
       const message = await fn()
       setStatus(message)
     } catch (err) {
+      setStatusError(true)
       setStatus(err instanceof Error ? err.message : "Export failed")
     } finally {
       setBusy(false)
@@ -372,7 +382,7 @@ export function ExportMenu() {
               page.svg
             )
           })
-          downloadBlob(zipBlob(files), `${name}-slides.zip`)
+          downloadBlob(await zipBlob(files), `${name}-slides.zip`)
           return `${pages.length} SVGs downloaded`
         }
 
@@ -396,7 +406,7 @@ export function ExportMenu() {
             await blob.arrayBuffer()
           )
         }
-        downloadBlob(zipBlob(files), `${name}-slides.zip`)
+        downloadBlob(await zipBlob(files), `${name}-slides.zip`)
         return `${pages.length} images downloaded`
       }
 
@@ -614,8 +624,18 @@ export function ExportMenu() {
         </DropdownMenuContent>
       </DropdownMenu>
       {status && (
-        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-1.5 rounded-md border border-border bg-popover px-3 py-1.5 text-xs text-popover-foreground shadow-md">
-          <Check className="size-3.5" />
+        <div
+          className={`fixed bottom-4 right-4 z-50 flex items-center gap-1.5 rounded-md border bg-popover px-3 py-1.5 text-xs shadow-md ${
+            statusError
+              ? "border-destructive/40 text-destructive"
+              : "border-border text-popover-foreground"
+          }`}
+        >
+          {statusError ? (
+            <AlertTriangle className="size-3.5" />
+          ) : (
+            <Check className="size-3.5" />
+          )}
           {status}
         </div>
       )}

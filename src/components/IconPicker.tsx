@@ -56,6 +56,13 @@ export function IconPicker({
             <span className="flex items-center gap-2 truncate">
               {lib === "lucide" && Current ? (
                 <Current className="size-4 text-foreground" />
+              ) : lib === "lucide" ? (
+                // The stored name no longer resolves (e.g. renamed upstream);
+                // show a neutral placeholder instead of a guaranteed-404 glyph.
+                <span
+                    aria-hidden
+                    className="size-4 rounded-sm border border-dashed border-border"
+                />
               ) : (
                 <img
                     src={materialUrl(name)}

@@ -5,8 +5,9 @@ canvas with text, images, lines, shapes, icons and freehand strokes, then export
 to SVG, PNG or WEBP (or copy a PNG straight to the clipboard).
 
 Everything is stored locally in the browser via [Dexie](https://dexie.org)
-(IndexedDB) — projects autosave and reload where you left off. No account, no
-server, no uploads.
+(IndexedDB) — projects autosave and reload where you left off. No account.
+Projects stay on the device. An AI edit is sent only when you, or an agent on
+the page, ask for one.
 
 ## Features
 
@@ -30,6 +31,12 @@ server, no uploads.
 - **Projects**: create, rename, delete and reopen from a local database.
 - **Layers**, **undo/redo**, keyboard shortcuts, and light/dark themes
   (dark by default).
+- **Edit with AI**: a small bottom-left chat that can read and change the
+  current design. PureCanvas free uses OpenRouter
+  (`deepseek/deepseek-v4.1-flash-1017`), limited to 10 requests a minute, 100
+  an hour, and 200 a day. You can turn AI off, or use your own
+  OpenAI-compatible key. Agents on the page can use the same edit format
+  through `window.purecanvas` (see `public/agents.txt`).
 
 ## Keyboard shortcuts
 
@@ -66,9 +73,9 @@ analytics, also connect an Upstash Redis database and set `ANALYTICS_PASSWORD`
 (see [Analytics](#analytics)).
 
 Stock image search is served by the `api/pixabay.ts` serverless function at
-`/api/pixabay`. `vercel.json` routes `/api/:path*` to that function _before_ the
-SPA catch-all rewrite, so API requests are not swallowed by `/(.*) ->
-/index.html`.
+`/api/pixabay`. Vercel checks the filesystem (including `api/` functions)
+before applying rewrites, so those requests are never swallowed by the
+`/(.*) -> /index.html` SPA catch-all.
 
 ### Environment variables
 
@@ -79,6 +86,18 @@ the deployed proxy to work — without it the function returns HTTP 500
 `PIXABAY_KEY environment variable is not set`. Set it for the environments you
 deploy to (Production, Preview, Development, as needed). Locally, put it in an
 untracked `.env` file (already in `.gitignore` — never commit it).
+
+Edit with AI is served by `api/ai/chat.ts` at `/api/ai/chat`. The free path
+calls OpenRouter model `deepseek/deepseek-v4.1-flash-1017` with
+`OPENROUTER_API_KEY`. `AI_QUOTA_SECRET` peppers the free-tier rate counters: a
+hash of that secret and the client IP, counted per minute (10), hour (100), and
+UTC day (200). The same hash is kept briefly when a client bursts, repeats one
+prompt, or sends on a fixed interval. The IP and the prompt are not stored. On
+Vercel the free path also needs the same Upstash Redis credentials as
+analytics. Without Redis or the secret in production, free chat returns an
+error and your own key still works. Local development counts free messages in
+memory when Redis is not configured. Own-key requests are forwarded and are
+not written to logs, Redis, or disk.
 
 ## Analytics
 
@@ -123,7 +142,7 @@ preview hostnames are ignored. `vite preview` also writes to the local file.
 
 `/privacy` is a short, plain-language policy linked from the bottom-right footer
 (and from the mobile welcome dialog). It describes the anonymous analytics,
-Pixabay image search, and data retention.
+Pixabay image search, Edit with AI, and data retention.
 
 ## Tech
 

@@ -4,6 +4,38 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import { analyticsDevPlugin } from './server/analytics/dev-plugin.js'
+import { aiDevPlugin } from './server/ai/dev-plugin.js'
+
+/** Values from .env files, later files winning. Does not consult process.env. */
+function readProjectEnv(mode: string): Record<string, string> {
+  const names = ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`]
+  const parsed: Record<string, string> = {}
+  for (const name of names) {
+    let text = ''
+    try {
+      text = fs.readFileSync(path.resolve(process.cwd(), name), 'utf8')
+    } catch {
+      continue
+    }
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      const body = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed
+      const eq = body.indexOf('=')
+      if (eq <= 0) continue
+      const key = body.slice(0, eq).trim()
+      let value = body.slice(eq + 1).trim()
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1)
+      }
+      parsed[key] = value
+    }
+  }
+  return parsed
+}
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
@@ -11,6 +43,24 @@ export default defineConfig(({ mode }) => {
   // populate process.env from .env inside the config file by default, so we
   // read it directly as a fallback in case loadEnv misses it.
   const env = loadEnv(mode, process.cwd(), '')
+  // Vite keeps a variable that is already set in the shell. A machine-wide
+  // OPENROUTER_API_KEY would otherwise hide the project .env value. These
+  // keys are read straight from the env files so the project file wins.
+  const projectEnvKeys = ['OPENROUTER_API_KEY', 'AI_QUOTA_SECRET']
+  const fileEnv = readProjectEnv(mode)
+  for (const key of projectEnvKeys) {
+    const value = fileEnv[key]?.trim()
+    if (value) process.env[key] = value
+  }
+  const openRouterFile = fileEnv.OPENROUTER_API_KEY?.trim()
+  console.log(
+    'OpenRouter key:',
+    openRouterFile && process.env.OPENROUTER_API_KEY === openRouterFile
+      ? 'project .env'
+      : process.env.OPENROUTER_API_KEY
+        ? 'shell'
+        : 'MISSING',
+  )
 
   // The analytics handlers run inside the Vite dev/preview server process and
   // read these from process.env, exactly like the deployed Vercel functions.
@@ -119,7 +169,7 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    plugins: [react(), tailwindcss(), pixabayProxy(), analyticsDevPlugin()],
+    plugins: [react(), tailwindcss(), pixabayProxy(), analyticsDevPlugin(), aiDevPlugin()],
     server: {
       // Allow Cloudflare quick tunnels (trycloudflare) to reach the dev server.
       allowedHosts: ['localhost', '.trycloudflare.com', '.cloudflareaccess.com'],

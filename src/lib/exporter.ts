@@ -2,6 +2,7 @@ import type { ExportBackground, ExportPadding } from "@/store/useUI"
 import type { Bounds, Element, TextElement } from "./types"
 import { boundsCorners, getBounds } from "./geometry"
 import { db } from "./db"
+import { fontString, wrapText } from "./text"
 import { buildFontEmbedCSS } from "./fonts"
 
 const SVG_NS = "http://www.w3.org/2000/svg"
@@ -160,9 +161,21 @@ function elementVisualBox(el: Element): {
   }
 
   // Borders/strokes are centered on the path, so half spills past the geometry.
-  let stroke = (el.strokeWidth || 0) / 2
+  const strokeWidth = "strokeWidth" in el && typeof el.strokeWidth === "number" ? el.strokeWidth : 0
+  let stroke = strokeWidth / 2
   if (el.type === "line" && (el.arrowStart || el.arrowEnd)) {
-    stroke += (el.strokeWidth || 0) * 2.5 // arrowhead half-height + tip
+    stroke += strokeWidth * 2.5 // arrowhead half-height + tip
+  }
+
+  // Wrapped text can overflow its box horizontally when a single unbreakable
+  // word is wider than the element (wrapText never splits words); expand the
+  // visual box so tight crops don't cut it off.
+  let overflow = 0
+  if (el.type === "text") {
+    const font = fontString(el.fontWeight, el.fontSize, el.fontFamily)
+    for (const line of wrapText(el.text, font, el.width)) {
+      if (line.width > el.width) overflow = Math.max(overflow, line.width - el.width)
+    }
   }
 
   // Drop shadow (feDropShadow): stdDeviation = blur / 2, spreading ~3σ each way,
@@ -188,9 +201,9 @@ function elementVisualBox(el: Element): {
   }
 
   return {
-    minX: minX - stroke - left,
+    minX: minX - stroke - left - overflow,
     minY: minY - stroke - top,
-    maxX: maxX + stroke + right,
+    maxX: maxX + stroke + right + overflow,
     maxY: maxY + stroke + bottom,
   }
 }
@@ -235,6 +248,16 @@ export async function buildSvg(
   const wrapper = document.createElementNS(SVG_NS, "g")
   if (sceneRootEl) wrapper.innerHTML = sceneRootEl.innerHTML
 
+  // Only the requested elements make it into the export — this also drops
+  // in-progress drafts, and for a selection export everything that isn't
+  // selected. Filter before inlining image blobs so non-exported images are
+  // never read from the database or re-encoded.
+  const keep = new Set(elements.map((el) => el.id))
+  wrapper.querySelectorAll("[data-element-id]").forEach((node) => {
+    const id = node.getAttribute("data-element-id")
+    if (!id || !keep.has(id)) node.remove()
+  })
+
   // Inline raster assets as data URLs so the SVG is self-contained.
   const images = Array.from(wrapper.querySelectorAll("image"))
   await Promise.all(
@@ -271,14 +294,6 @@ export async function buildSvg(
     fontCss = ""
   }
 
-  // Only the requested elements — drops in-progress drafts and, for a
-  // selection export, everything that isn't selected.
-  const keep = new Set(elements.map((el) => el.id))
-  wrapper.querySelectorAll("[data-element-id]").forEach((node) => {
-    const id = node.getAttribute("data-element-id")
-    if (!id || !keep.has(id)) node.remove()
-  })
-
   // Sanitize the scene DOM for export: strip in-app interaction artifacts,
   // hoist <defs> to root, and prevent SVG 2 stacking-context inconsistencies
   // that cause cross-platform rendering differences.
@@ -307,6 +322,12 @@ async function loadImage(src: string): Promise<HTMLImageElement> {
   })
 }
 
+/** Canvas limits kept safely under browser caps: Chrome allows ~2^28 total
+ * pixels and 65535 per side, mobile Safari less. Exceeding them silently
+ * produces blank or failed exports, so clamp instead. */
+const MAX_RASTER_PIXELS = 2 ** 27
+const MAX_RASTER_DIM = 32767
+
 export async function rasterize(
   built: BuiltSvg,
   mime: "image/png" | "image/webp" | "image/jpeg",
@@ -315,9 +336,21 @@ export async function rasterize(
   flatten?: string
 ): Promise<Blob> {
   const img = await loadImage(svgToDataUrl(built.svg))
+  // Clamp the effective scale to what a canvas can actually hold.
+  let eff = scale
+  const longest = Math.max(built.width, built.height)
+  if (longest > 0 && longest * eff > MAX_RASTER_DIM) eff = MAX_RASTER_DIM / longest
+  if (built.width * built.height * eff * eff > MAX_RASTER_PIXELS) {
+    eff = Math.sqrt(MAX_RASTER_PIXELS / (built.width * built.height))
+  }
+  if (eff < 1) {
+    throw new Error(
+      `Artboard is too large to export: ${Math.round(built.width)}×${Math.round(built.height)}px exceeds what the browser can rasterize. Reduce the artboard size.`
+    )
+  }
   const canvas = document.createElement("canvas")
-  canvas.width = Math.max(1, Math.round(built.width * scale))
-  canvas.height = Math.max(1, Math.round(built.height * scale))
+  canvas.width = Math.max(1, Math.round(built.width * eff))
+  canvas.height = Math.max(1, Math.round(built.height * eff))
   const ctx = canvas.getContext("2d")
   if (!ctx) throw new Error("Canvas not supported")
   if (flatten) {

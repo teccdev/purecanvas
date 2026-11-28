@@ -9,6 +9,7 @@ import {
 } from "react"
 import { useDoc } from "@/store/useDoc"
 import { useUI } from "@/store/useUI"
+import { toast } from "@/components/ui/toast"
 import type {
   Bounds,
   Element,
@@ -258,8 +259,9 @@ export function Canvas() {
       ])
       // Using the image tool places one image, then returns to the cursor.
       if (useUI.getState().tool === "image") useUI.getState().setTool("select")
-    } catch {
-      /* ignore */
+    } catch (err) {
+      console.error("Failed to place image", err)
+      toast.add({ title: "Couldn't add that image" })
     }
   }, [])
 
@@ -304,8 +306,9 @@ export function Canvas() {
           try {
             const blob = await fetchImageBlob(payload.url)
             await addImageAt(blob, world)
-          } catch {
-            /* ignore */
+          } catch (err) {
+            console.error("Failed to place dragged image", err)
+            toast.add({ title: "Couldn't load that image" })
           }
         })()
         return
@@ -343,6 +346,11 @@ export function Canvas() {
       interaction.current = { mode: "resize", handle, originals, pushed: false }
     }
   }, [])
+
+  // Touch pointerdowns are preventDefault-ed, so the browser never
+  // synthesizes dblclick on touch; track taps manually so existing text can
+  // be re-edited on mobile the way dblclick allows on desktop.
+  const lastTapRef = useRef<{ id: string; x: number; y: number; t: number } | null>(null)
 
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -425,6 +433,27 @@ export function Canvas() {
               .elements.filter((el) => ids.includes(el.id) && !el.locked)
               .map((el) => structuredClone(el))
             interaction.current = { mode: "move", startWorld: world, originals, pushed: false }
+            // Touch double-tap on a text element opens the editor (touch
+            // never fires dblclick here; see the preventDefault above).
+            if (e.pointerType === "touch") {
+              const now = performance.now()
+              const last = lastTapRef.current
+              lastTapRef.current = { id, x: e.clientX, y: e.clientY, t: now }
+              if (
+                last &&
+                last.id === id &&
+                now - last.t <= 350 &&
+                Math.hypot(e.clientX - last.x, e.clientY - last.y) <= 30
+              ) {
+                lastTapRef.current = null
+                const tapped = useDoc.getState().elements.find((x) => x.id === id)
+                if (tapped && tapped.type === "text" && !tapped.locked && !tapped.hidden) {
+                  interaction.current = null
+                  e.preventDefault()
+                  useUI.getState().setEditingText(id)
+                }
+              }
+            }
           } else if (ui.isMobile && e.pointerType === "touch") {
             // Empty-space touch: pan by default; hold ~1s to box-select.
             if (!e.shiftKey) ui.clearSelection()

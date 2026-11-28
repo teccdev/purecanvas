@@ -30,6 +30,10 @@ const loaded = new Set<string>()
 // by real font names.
 const SAFE_FAMILY_RE = /^[\w -]+$/
 
+/** Hard timeout for font-embedding fetches so a stalled fonts CDN can't
+ * hang an SVG export (and its preview spinner) forever. */
+const FONT_EMBED_TIMEOUT_MS = 10_000
+
 function fontKey(family: string, weights: number[]): string {
   return `${family}:${weights.join(",")}`
 }
@@ -51,7 +55,7 @@ export function ensureFontLoaded(family: string, weights: number[] = [400]): voi
 
 async function fetchAsDataUrl(url: string): Promise<string | null> {
   try {
-    const res = await fetch(url)
+    const res = await fetch(url, { signal: AbortSignal.timeout(FONT_EMBED_TIMEOUT_MS) })
     if (!res.ok) return null
     const blob = await res.blob()
     return await new Promise((resolve) => {
@@ -79,7 +83,8 @@ export async function buildFontEmbedCSS(families: string[]): Promise<string> {
       try {
         const spec = `${family.replace(/ /g, "+")}:wght@400;500;600;700`
         const cssRes = await fetch(
-          `https://fonts.googleapis.com/css2?family=${spec}&display=swap`
+          `https://fonts.googleapis.com/css2?family=${spec}&display=swap`,
+          { signal: AbortSignal.timeout(FONT_EMBED_TIMEOUT_MS) }
         )
         if (!cssRes.ok) return
         const css = await cssRes.text()

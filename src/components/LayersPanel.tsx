@@ -20,6 +20,7 @@ function elementLabel(el: Element): string {
   if (el.type === "text") return el.text.trim() || "Text"
   if (el.type === "shape") return el.shape
   if (el.type === "icon") return el.name
+  if (el.type === "svg") return "SVG"
   return el.type
 }
 
@@ -182,6 +183,7 @@ export function LayersPanel() {
                       defaultValue={el.name ?? elementLabel(el)}
                       cancelRef={cancelRenameRef}
                       onCommit={(name) => {
+                        useDoc.getState().pushHistory()
                         useDoc.getState().updateElement(el.id, { name })
                         setRenamingId(null)
                       }}
@@ -239,6 +241,7 @@ export function LayersPanel() {
                       defaultValue={row.name}
                       cancelRef={cancelRenameRef}
                       onCommit={(name) => {
+                        useDoc.getState().pushHistory()
                         useDoc.getState().renameGroup(row.id, name)
                         setRenamingId(null)
                       }}
@@ -279,12 +282,13 @@ export function LayersPanel() {
                     size="icon-xs"
                     aria-label={allHidden ? "Show group" : "Hide group"}
                     className={cn(!allHidden && "opacity-0 group-hover:opacity-100")}
-                    onClick={() =>
+                    onClick={() => {
+                      useDoc.getState().pushHistory()
                       useDoc.getState().updateElements(memberIds, (el) => ({
                         ...el,
                         hidden: !allHidden,
                       }))
-                    }
+                    }}
                   >
                     {allHidden ? <EyeOff /> : <Eye />}
                   </Button>
@@ -293,12 +297,13 @@ export function LayersPanel() {
                     size="icon-xs"
                     aria-label={anyLocked ? "Unlock group" : "Lock group"}
                     className={cn(!anyLocked && "opacity-0 group-hover:opacity-100")}
-                    onClick={() =>
+                    onClick={() => {
+                      useDoc.getState().pushHistory()
                       useDoc.getState().updateElements(memberIds, (el) => ({
                         ...el,
                         locked: !anyLocked,
                       }))
-                    }
+                    }}
                   >
                     {anyLocked ? <Lock /> : <LockOpen />}
                   </Button>

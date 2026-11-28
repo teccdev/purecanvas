@@ -34,14 +34,28 @@ export async function searchPixabay(
 
   let res: Response
   try {
-    res = await fetch(url, { signal })
+    // The panel passes `signal` to cancel stale requests; combine it with a
+    // hard timeout so a stalled response can't spin forever. fetch() takes a
+    // single signal, so relay the caller's abort into our own controller.
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+    const onCallerAbort = () => controller.abort()
+    signal?.addEventListener("abort", onCallerAbort)
+    try {
+      res = await fetch(url, { signal: controller.signal })
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", onCallerAbort)
+    }
   } catch (err) {
     // Preserve cancellation so callers can silently ignore stale requests.
     if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
       throw err
     }
-    // Network failure / CORS / the browser's opaque "Failed to fetch".
-    throw new Error("Pixabay search timed out — please try again.")
+    // Network failure, timeout, or CORS — including the browser's opaque
+    // "Failed to fetch". Timeouts are possible but not guaranteed, so don't
+    // claim this was specifically a timeout.
+    throw new Error("Pixabay search failed — please try again.")
   }
 
   if (!res.ok) {

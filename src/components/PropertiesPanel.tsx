@@ -25,6 +25,7 @@ import { StockImagePanel } from "./StockImagePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -44,12 +45,44 @@ import type {
     GradientType,
     Shadow,
     ShapeKind,
+    SvgElement,
 } from "@/lib/types";
+import { sanitizeSvgMarkup } from "@/lib/icons";
 import { defaultGradient, gradientCss, makeStopColor } from "@/lib/gradient";
 import { getBounds } from "@/lib/geometry";
 import { setElementSize } from "@/lib/transform";
 import { defaultShadow } from "@/lib/shadow";
 import { cn } from "@/lib/utils";
+
+function SvgMarkupField({ el }: { el: SvgElement }) {
+    const [draft, setDraft] = useState(el.markup);
+    useEffect(() => {
+        setDraft(el.markup);
+    }, [el.id, el.markup]);
+
+    return (
+        <Textarea
+            aria-label="SVG markup"
+            value={draft}
+            className="min-h-24 font-mono text-xs"
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={() => {
+                const clean = sanitizeSvgMarkup(draft);
+                if (!clean) {
+                    setDraft(el.markup);
+                    return;
+                }
+                if (clean.markup === el.markup && clean.viewBox === el.viewBox) return;
+                useDoc.getState().pushHistory();
+                useDoc.getState().updateElements([el.id], (item) =>
+                    item.type === "svg"
+                        ? { ...item, markup: clean.markup, viewBox: clean.viewBox }
+                        : item,
+                );
+            }}
+        />
+    );
+}
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
     return (
@@ -88,6 +121,9 @@ function ColorField({
         flushRef.current = flush;
         return () => {
             if (rafRef.current) cancelAnimationFrame(rafRef.current);
+            // Reset so handleLive's guard doesn't see a stale rAF id after a
+            // cancelled frame, which would freeze live color updates.
+            rafRef.current = 0;
         };
     }, [flush]);
 
@@ -218,7 +254,8 @@ function supportsSize(el: Element): boolean {
         el.type === "text" ||
         el.type === "image" ||
         el.type === "shape" ||
-        el.type === "icon"
+        el.type === "icon" ||
+        el.type === "svg"
     );
 }
 
@@ -555,7 +592,7 @@ function ShapeFillControls({
 }
 
 /** Element types that support a drop shadow (everything except Pen strokes). */
-const SHADOW_KINDS = new Set(["text", "image", "line", "shape", "icon"]);
+const SHADOW_KINDS = new Set(["text", "image", "line", "shape", "icon", "svg"]);
 
 function ShadowControls({
     shadow,
@@ -708,7 +745,9 @@ export function PropertiesPanel() {
                                         el.groupId === selected[0].groupId,
                                 )
                                     ? selected[0].groupName || "Group"
-                                    : primary.type
+                                    : primary.type === "svg"
+                                      ? "SVG"
+                                      : primary.type
                             } · ${selected.length} selected`}
                         >
                             <SliderField
@@ -1362,6 +1401,12 @@ export function PropertiesPanel() {
                                         });
                                     }}
                                 />
+                            </Section>
+                        )}
+
+                        {kind === "svg" && primary.type === "svg" && (
+                            <Section title="SVG">
+                                <SvgMarkupField el={primary} />
                             </Section>
                         )}
 

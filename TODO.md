@@ -6,17 +6,19 @@
 > add parenthesized notes at the end if necessary.
 
 ## Critical
-- rounding, uniform scale don't work on (some?) shapes
+- rounding, uniform scale don't work on (some?) shapes.
 
 ## Current
-- fonts aren't loaded immediately - cache used fonts for last project and ensure it stays aligned
-- mobile uniform scaling - ensure uniform scaling behavior is consistent across touch interactions (pinch/resize) on mobile
-- image cropping - native image crop support for placed images (and mobile crop tool)
+- fonts aren't loaded immediately when opening a design. All text uses default font until you trigger their loading by opening the font selector.
+- Add uniform scaling support to mobile
+- image cropping - native image crop support for placed images
+- text boxes should scale independently of their Size prop (--> text should be able to overflow out of the box)
+- Agents are having issues with icon names (esp. lucide. I think because of naming conventions.)
 ~ pixabay filters (addressed. Waiting on API access approval.)
 
 ## Later
-- share menu?
+> AGENTS: You may not edit or move items in this section. Never address until moved to current/critical
+- share menu? (needs server side storage)
 - smooth zoom animations
 - investigate random lag
-- textbox resizing
-- Glint website link
+- Glint website link when enterglint.com is done

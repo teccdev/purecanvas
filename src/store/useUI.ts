@@ -16,6 +16,9 @@ export type ExportSlide = "all" | number;
  */
 export const MOBILE_MEDIA_QUERY = "(max-width: 768px), (pointer: coarse)";
 
+/** Monotonic nonce so two zoom requests can never collide (Date.now() can). */
+let zoomNonceCounter = 0;
+
 interface Defaults {
     color: string;
     fill: string;
@@ -323,7 +326,8 @@ export const useUI = create<UIState>((set, get) => ({
             slide,
         });
     },
-    requestZoom: (value) => set({ zoomRequest: { value, nonce: Date.now() } }),
+    requestZoom: (value) =>
+        set({ zoomRequest: { value, nonce: ++zoomNonceCounter } }),
     setIsMobile: (v) =>
         set((s) => (s.isMobile === v ? s : { isMobile: v })),
     setPropertiesOpen: (open) => set({ propertiesOpen: open }),

@@ -166,7 +166,7 @@ const MIN_SIZE = 4
  * Resize a single rotation-aware box element by dragging a handle.
  */
 export function resizeBox(
-  el: TextElement | Extract<Element, { type: "shape" | "image" | "icon" }>,
+  el: TextElement | Extract<Element, { type: "shape" | "image" | "icon" | "svg" }>,
   handle: string,
   pointer: Point,
   opts: { shift: boolean; alt: boolean }

@@ -1,0 +1,1028 @@
+import { normalizeArtboard } from "@/lib/artboard"
+import { createImageElement } from "@/lib/assets"
+import { boundsOfPoints } from "@/lib/geometry"
+import { dissolveSingletonGroups, remapGroupIds } from "@/lib/groups"
+import { sanitizeSvgMarkup } from "@/lib/icons"
+import { ensureFontLoaded } from "@/lib/fonts"
+import { uid } from "@/lib/id"
+import { translateElement } from "@/lib/transform"
+import { useDoc } from "@/store/useDoc"
+import { useUI } from "@/store/useUI"
+import type {
+  Artboard,
+  Camera,
+  Element,
+  ElementType,
+  GradientFill,
+  GradientStop,
+  IconLib,
+  LineElement,
+  Shadow,
+  ShapeKind,
+  StrokeElement,
+  StrokePoint,
+} from "@/lib/types"
+
+export const MAX_OPS = 40
+const STROKE_SAMPLE_AT = 24
+const SCENE_LIMIT = 100_000
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+const SHAPE_KINDS = new Set<ShapeKind>(["rect", "ellipse", "triangle", "diamond", "star", "hexagon"])
+const ICON_LIBS = new Set<IconLib>(["lucide", "material"])
+
+const BASE_FIELDS = new Set([
+  "x",
+  "y",
+  "width",
+  "height",
+  "rotation",
+  "opacity",
+  "name",
+  "hidden",
+  "locked",
+  "shadow",
+  "groupName",
+])
+
+const TYPE_FIELDS: Record<ElementType, string[]> = {
+  text: ["text", "fontFamily", "fontSize", "fontWeight", "color", "align", "lineHeight", "stroke", "strokeWidth"],
+  image: ["radius", "stroke", "strokeWidth"],
+  line: ["x1", "y1", "x2", "y2", "strokeWidth", "color", "arrowStart", "arrowEnd", "rounded"],
+  shape: ["shape", "fill", "gradient", "stroke", "strokeWidth", "filled", "radius"],
+  icon: ["lib", "name", "color", "strokeWidth", "filled", "fill", "rounded"],
+  stroke: ["points", "color", "strokeWidth", "variant"],
+  svg: ["markup", "viewBox"],
+}
+
+const ARTBOARD_FIELDS = new Set([
+  "enabled",
+  "x",
+  "y",
+  "width",
+  "height",
+  "background",
+  "slides",
+  "slideCount",
+  "slideAxis",
+])
+
+export interface Scene {
+  elements: Element[]
+  artboard: Artboard
+  camera: Camera
+}
+
+export interface ApplyIssue {
+  index: number
+  message: string
+}
+
+export interface ApplyResult {
+  ok: boolean
+  applied: number
+  errors: ApplyIssue[]
+  createdIds: string[]
+}
+
+const SCHEMA = `You edit a PureCanvas design by returning JSON only, in this shape:
+{"say":"short status for the user","ops":[]}
+
+At most ${MAX_OPS} operations. Do not invent fields. Locked elements cannot be edited.
+Coordinates are world units. Later elements paint on top. Ids are strings you may omit on create.
+
+Operations:
+- {"op":"update","id":"...","patch":{}} — patch stored fields of that element
+- {"op":"add","type":"text|shape|line|icon|stroke", ...fields} — omitted style fields use the current tool defaults
+- {"op":"remove","ids":["..."]}
+- {"op":"duplicate","ids":["..."]}
+- {"op":"reorder","ids":["..."],"dir":"up|down|top|bottom"}
+- {"op":"group","ids":["..."],"name":"Group"}
+- {"op":"ungroup","ids":["..."]}
+- {"op":"artboard","patch":{"width":1920,"height":1080,"background":"#ffffff","slides":false,"slideCount":1,"slideAxis":"horizontal"}}
+- {"op":"svg","markup":"<svg viewBox=\\"0 0 100 100\\">...</svg>","x":0,"y":0,"width":240,"height":180}
+- {"op":"image","href":"https://... or data:image/...","x":0,"y":0,"width":320,"height":180}
+
+Element fields:
+- common: x, y, width, height, rotation, opacity (0-1), name, hidden, locked, shadow {color, blur, offsetX, offsetY, opacity}, groupName
+- text: text, fontFamily, fontSize, fontWeight, color, align (left|center|right), lineHeight, stroke, strokeWidth
+- shape: shape (rect|ellipse|triangle|diamond|star|hexagon), fill, gradient {type:linear|radial, angle, stops:[{offset, color}]}, stroke, strokeWidth, filled, radius
+- line: x1, y1, x2, y2, strokeWidth, color, arrowStart, arrowEnd, rounded. The box is derived from the endpoints.
+- icon: lib (lucide|material), name, color, strokeWidth, filled, fill, rounded
+- stroke: points [{x, y, pressure?}] in world space, color, strokeWidth, variant (pen|highlighter). A stroke longer than ${STROKE_SAMPLE_AT} points is sampled (first 8 and last 4). Omit points from a patch unless you intend to replace the whole stroke.
+- svg: markup, viewBox. Scripts, foreignObject, event handlers, and remote URLs are removed.
+- image: radius, stroke, strokeWidth. Pixels stay in the browser; use the image operation to add one. Do not invent assetId.
+
+x and y are the top-left of the box, except a line's position comes from its endpoints. Say is one short sentence. If nothing should change, return an empty ops array.`
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
+function num(value: unknown, min: number, max: number): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null
+  if (value < min || value > max) return null
+  return value
+}
+
+function textValue(value: unknown, max: number, newlines = false): string | null {
+  if (typeof value !== "string") return null
+  let out = ""
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code === 0 || code === 127) continue
+    if (code < 32 && !(newlines && (ch === "\n" || ch === "\t"))) continue
+    out += ch
+    if (out.length >= max) break
+  }
+  return out
+}
+
+function fieldAllowed(type: ElementType, key: string): boolean {
+  if (type === "stroke" && (key === "width" || key === "height" || key === "rotation")) return false
+  if (BASE_FIELDS.has(key)) return true
+  return TYPE_FIELDS[type].includes(key)
+}
+
+function parseShadow(value: unknown): Shadow | null | "bad" {
+  if (value === null) return null
+  if (!isRecord(value)) return "bad"
+  const allowed = new Set(["color", "blur", "offsetX", "offsetY", "opacity"])
+  if (Object.keys(value).some((key) => !allowed.has(key))) return "bad"
+  const color = textValue(value.color, 40)
+  const blur = num(value.blur, 0, 400)
+  const offsetX = num(value.offsetX, -2000, 2000)
+  const offsetY = num(value.offsetY, -2000, 2000)
+  const opacity = num(value.opacity, 0, 1)
+  if (!color || blur == null || offsetX == null || offsetY == null || opacity == null) return "bad"
+  return { color, blur, offsetX, offsetY, opacity }
+}
+
+function parseGradient(value: unknown): GradientFill | null | "bad" {
+  if (value === null) return null
+  if (!isRecord(value)) return "bad"
+  if (Object.keys(value).some((key) => !["type", "angle", "stops"].includes(key))) return "bad"
+  if (value.type !== "linear" && value.type !== "radial") return "bad"
+  const angle = num(value.angle ?? 0, -3600, 3600)
+  if (angle == null || !Array.isArray(value.stops) || value.stops.length < 2 || value.stops.length > 8) {
+    return "bad"
+  }
+  const stops: GradientStop[] = []
+  for (const stop of value.stops) {
+    if (!isRecord(stop) || Object.keys(stop).some((key) => key !== "offset" && key !== "color")) return "bad"
+    const offset = num(stop.offset, 0, 1)
+    const color = textValue(stop.color, 40)
+    if (offset == null || !color) return "bad"
+    stops.push({ offset, color })
+  }
+  return { type: value.type, angle, stops }
+}
+
+function parsePoints(value: unknown): StrokePoint[] | null {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 5000) return null
+  const points: StrokePoint[] = []
+  for (const item of value) {
+    if (!isRecord(item) || Object.keys(item).some((key) => !["x", "y", "pressure"].includes(key))) return null
+    const x = num(item.x, -1e6, 1e6)
+    const y = num(item.y, -1e6, 1e6)
+    if (x == null || y == null) return null
+    const point: StrokePoint = { x, y }
+    if ("pressure" in item) {
+      const pressure = num(item.pressure, 0, 1)
+      if (pressure == null) return null
+      point.pressure = pressure
+    }
+    points.push(point)
+  }
+  return points
+}
+
+function assignField(el: Element, key: string, value: unknown): string | null {
+  const box = el as unknown as Record<string, unknown>
+  const numberField = (min: number, max: number) => {
+    const next = num(value, min, max)
+    if (next == null) return `Invalid ${key}.`
+    box[key] = next
+    return null
+  }
+  const colorField = () => {
+    const next = textValue(value, 40)
+    if (!next) return `Invalid ${key}.`
+    box[key] = next
+    return null
+  }
+  switch (key) {
+    case "x":
+    case "y":
+    case "x1":
+    case "y1":
+    case "x2":
+    case "y2":
+      return numberField(-1e6, 1e6)
+    case "width":
+    case "height":
+      return numberField(el.type === "line" ? 0 : 1, 20000)
+    case "rotation":
+      return numberField(-3600, 3600)
+    case "opacity":
+      return numberField(0, 1)
+    case "fontSize":
+      return numberField(1, 512)
+    case "fontWeight": {
+      const next = num(value, 100, 900)
+      if (next == null) return "Invalid fontWeight."
+      box.fontWeight = Math.round(next)
+      return null
+    }
+    case "lineHeight":
+      return numberField(0.5, 4)
+    case "strokeWidth":
+    case "radius":
+    case "blur":
+      return numberField(0, key === "radius" ? 5000 : 400)
+    case "name":
+    case "groupName": {
+      const next = textValue(value, 80)
+      if (next == null) return `Invalid ${key}.`
+      box[key] = next
+      return null
+    }
+    case "fontFamily": {
+      const next = textValue(value, 80)
+      if (!next) return "Invalid fontFamily."
+      box.fontFamily = next
+      return null
+    }
+    case "text": {
+      const next = textValue(value, 20000, true)
+      if (next == null) return "Invalid text."
+      box.text = next
+      return null
+    }
+    case "color":
+    case "fill":
+    case "stroke":
+      return colorField()
+    case "align":
+      if (value !== "left" && value !== "center" && value !== "right") return "Invalid align."
+      box.align = value
+      return null
+    case "shape":
+      if (typeof value !== "string" || !SHAPE_KINDS.has(value as ShapeKind)) return "Invalid shape."
+      box.shape = value
+      return null
+    case "lib":
+      if (typeof value !== "string" || !ICON_LIBS.has(value as IconLib)) return "Invalid icon library."
+      box.lib = value
+      return null
+    case "variant":
+      if (value !== "pen" && value !== "highlighter") return "Invalid stroke variant."
+      box.variant = value
+      return null
+    case "hidden":
+    case "locked":
+    case "filled":
+    case "rounded":
+    case "arrowStart":
+    case "arrowEnd":
+      if (typeof value !== "boolean") return `Invalid ${key}.`
+      box[key] = value
+      return null
+    case "shadow": {
+      const shadow = parseShadow(value)
+      if (shadow === "bad") return "Invalid shadow."
+      box.shadow = shadow
+      return null
+    }
+    case "gradient": {
+      const gradient = parseGradient(value)
+      if (gradient === "bad") return "Invalid gradient."
+      box.gradient = gradient
+      return null
+    }
+    case "points": {
+      const points = parsePoints(value)
+      if (!points) return "Invalid points."
+      box.points = points
+      return null
+    }
+    case "markup": {
+      if (typeof value !== "string") return "Invalid SVG markup."
+      const clean = sanitizeSvgMarkup(value)
+      if (!clean) return "SVG markup could not be used."
+      box.markup = clean.markup
+      box.viewBox = clean.viewBox
+      return null
+    }
+    case "viewBox": {
+      const next = textValue(value, 80)
+      if (!next || !/^[\d.\s,+-]+$/.test(next)) return "Invalid viewBox."
+      box.viewBox = next
+      return null
+    }
+    default:
+      return `Unknown field "${key}".`
+  }
+}
+
+function syncLine(el: LineElement): LineElement {
+  const x = Math.min(el.x1, el.x2)
+  const y = Math.min(el.y1, el.y2)
+  return { ...el, x, y, width: Math.abs(el.x2 - el.x1), height: Math.abs(el.y2 - el.y1) }
+}
+
+function finishLine(prev: LineElement, next: LineElement, patch: Record<string, unknown>): LineElement {
+  const ends = ["x1", "y1", "x2", "y2"].some((key) => key in patch)
+  const boxMoved = ["x", "y", "width", "height"].some((key) => key in patch)
+  if (ends || !boxMoved) return syncLine(next)
+  const sizeChanged = next.width !== prev.width || next.height !== prev.height
+  if (!sizeChanged) {
+    const dx = next.x - prev.x
+    const dy = next.y - prev.y
+    return syncLine({
+      ...next,
+      x1: prev.x1 + dx,
+      y1: prev.y1 + dy,
+      x2: prev.x2 + dx,
+      y2: prev.y2 + dy,
+    })
+  }
+  const horizontal = Math.abs(prev.x2 - prev.x1) >= Math.abs(prev.y2 - prev.y1)
+  if (horizontal) {
+    const y = next.y + next.height / 2
+    return syncLine({ ...next, x1: next.x, x2: next.x + next.width, y1: y, y2: y })
+  }
+  const x = next.x + next.width / 2
+  return syncLine({ ...next, y1: next.y, y2: next.y + next.height, x1: x, x2: x })
+}
+
+function placeStroke(el: StrokeElement): StrokeElement {
+  const bounds = boundsOfPoints(el.points)
+  return {
+    ...el,
+    x: bounds.x,
+    y: bounds.y,
+    width: Math.max(1, bounds.width),
+    height: Math.max(1, bounds.height),
+  }
+}
+
+function viewCenter(): { x: number; y: number } {
+  const { camera } = useDoc.getState()
+  const zoom = camera.zoom || 1
+  return {
+    x: (window.innerWidth / 2 - camera.x) / zoom,
+    y: (window.innerHeight / 2 - camera.y) / zoom,
+  }
+}
+
+function freshId(requested: unknown, elements: Element[]): string | { error: string } {
+  if (requested == null || requested === "") return uid()
+  if (typeof requested !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(requested)) {
+    return { error: "Invalid id." }
+  }
+  if (elements.some((el) => el.id === requested)) return { error: `Id ${requested} already exists.` }
+  return requested
+}
+
+function idList(value: unknown, single: unknown): string[] | { error: string } {
+  const raw = value ?? (single != null ? [single] : null)
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 200) return { error: "Expected a list of ids." }
+  if (!raw.every((id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(id))) {
+    return { error: "Invalid id." }
+  }
+  return raw
+}
+
+function requireIds(elements: Element[], ids: string[]): Element[] | string {
+  const found: Element[] = []
+  for (const id of ids) {
+    const el = elements.find((item) => item.id === id)
+    if (!el) return `No element with id ${id}.`
+    found.push(el)
+  }
+  if (found.some((el) => el.locked)) return "That element is locked."
+  return found
+}
+
+function reorderElements(elements: Element[], ids: string[], dir: "up" | "down" | "top" | "bottom"): Element[] {
+  const idSet = new Set(ids)
+  if (dir === "top" || dir === "bottom") {
+    const selected = elements.filter((el) => idSet.has(el.id))
+    const rest = elements.filter((el) => !idSet.has(el.id))
+    return dir === "top" ? [...rest, ...selected] : [...selected, ...rest]
+  }
+  const next = [...elements]
+  if (dir === "up") {
+    for (let i = next.length - 2; i >= 0; i--) {
+      if (idSet.has(next[i].id) && !idSet.has(next[i + 1].id)) {
+        const tmp = next[i]
+        next[i] = next[i + 1]
+        next[i + 1] = tmp
+      }
+    }
+  } else {
+    for (let i = 1; i < next.length; i++) {
+      if (idSet.has(next[i].id) && !idSet.has(next[i - 1].id)) {
+        const tmp = next[i]
+        next[i] = next[i - 1]
+        next[i - 1] = tmp
+      }
+    }
+  }
+  return next
+}
+
+function omit(raw: Record<string, unknown>, keys: string[]): Record<string, unknown> {
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (!keys.includes(key)) next[key] = value
+  }
+  return next
+}
+
+function buildElement(raw: Record<string, unknown>, elements: Element[]): Element | string {
+  const type = raw.type
+  if (type !== "text" && type !== "shape" && type !== "line" && type !== "icon" && type !== "stroke") {
+    return 'add supports text, shape, line, icon, or stroke. Use the svg or image operation for those.'
+  }
+  for (const key of Object.keys(raw)) {
+    if (key === "id" || key === "type") continue
+    if (!fieldAllowed(type, key)) return `Unknown field "${key}".`
+  }
+  const id = freshId(raw.id, elements)
+  if (typeof id !== "string") return id.error
+  const defaults = useUI.getState().defaults
+  const center = viewCenter()
+  const shadow = "shadow" in raw ? parseShadow(raw.shadow) : (defaults.shadow ?? null)
+  if (shadow === "bad") return "Invalid shadow."
+
+  const base = {
+    id,
+    rotation: 0,
+    opacity: 1,
+    shadow,
+  }
+
+  let element: Element
+  if (type === "text") {
+    const fontSize = typeof raw.fontSize === "number" ? raw.fontSize : defaults.fontSize
+    const width = typeof raw.width === "number" ? raw.width : 280
+    const height = typeof raw.height === "number" ? raw.height : fontSize * 1.3
+    element = {
+      ...base,
+      type,
+      text: "Text",
+      x: center.x - width / 2,
+      y: center.y - height / 2,
+      width,
+      height,
+      fontFamily: defaults.fontFamily,
+      fontSize,
+      fontWeight: defaults.fontWeight,
+      color: defaults.color,
+      align: defaults.textAlign,
+      lineHeight: 1.3,
+      stroke: defaults.textStroke,
+      strokeWidth: defaults.textStrokeWidth,
+    }
+  } else if (type === "shape") {
+    const width = typeof raw.width === "number" ? raw.width : 140
+    const height = typeof raw.height === "number" ? raw.height : 140
+    element = {
+      ...base,
+      type,
+      shape: defaults.shapeKind,
+      x: center.x - width / 2,
+      y: center.y - height / 2,
+      width,
+      height,
+      fill: defaults.fill,
+      gradient: defaults.gradient,
+      stroke: defaults.color,
+      strokeWidth: defaults.strokeWidth,
+      filled: defaults.filled,
+      radius: defaults.cornerRadius,
+    }
+  } else if (type === "line") {
+    element = syncLine({
+      ...base,
+      type,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      x1: center.x - 80,
+      y1: center.y,
+      x2: center.x + 80,
+      y2: center.y,
+      strokeWidth: defaults.strokeWidth,
+      color: defaults.color,
+      arrowStart: defaults.arrowStart,
+      arrowEnd: defaults.arrowEnd,
+      rounded: defaults.lineRounded,
+    })
+  } else if (type === "icon") {
+    const size = typeof raw.width === "number" ? raw.width : 96
+    element = {
+      ...base,
+      type,
+      x: center.x - size / 2,
+      y: center.y - size / 2,
+      width: size,
+      height: typeof raw.height === "number" ? raw.height : size,
+      lib: defaults.iconLib,
+      name: defaults.iconName,
+      color: defaults.color,
+      strokeWidth: defaults.iconStrokeWidth,
+      filled: defaults.iconFilled,
+      fill: defaults.iconFill,
+      rounded: defaults.iconRounded,
+    }
+  } else {
+    const points = parsePoints(raw.points)
+    if (!points) return "A stroke needs at least two points."
+    const variant = raw.variant === "highlighter" ? "highlighter" : "pen"
+    element = placeStroke({
+      ...base,
+      type: "stroke",
+      points,
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      color: variant === "highlighter" ? defaults.fill : defaults.color,
+      strokeWidth: variant === "highlighter" ? defaults.highlighterWidth : defaults.penWidth,
+      variant,
+    })
+  }
+
+  const beforePatch = structuredClone(element)
+  const patch = omit(raw, ["id", "type"])
+  if (element.type === "stroke") delete patch.points
+  const problem = applyPatch(element, patch)
+  if (problem) return problem
+  if (element.type === "text") ensureFontLoaded(element.fontFamily, [element.fontWeight])
+  if (element.type === "line" && beforePatch.type === "line") return finishLine(beforePatch, element, patch)
+  if (element.type === "stroke") return placeStroke(element)
+  return element
+}
+
+function applyPatch(el: Element, patch: Record<string, unknown>): string | null {
+  if ("markup" in patch && "viewBox" in patch) delete patch.viewBox
+  for (const [key, value] of Object.entries(patch)) {
+    if (!fieldAllowed(el.type, key)) return `Unknown field "${key}".`
+    const problem = assignField(el, key, value)
+    if (problem) return problem
+  }
+  return null
+}
+
+function applyUpdate(elements: Element[], id: unknown, patch: Record<string, unknown>): string | "noop" {
+  if (typeof id !== "string") return "Update needs an id."
+  const index = elements.findIndex((el) => el.id === id)
+  if (index < 0) return `No element with id ${id}.`
+  const current = elements[index]
+  if (current.locked) return "That element is locked."
+  if (Object.keys(patch).length === 0) return "Update needs a patch."
+  const before = JSON.stringify(current)
+  let next = structuredClone(current)
+  const strokeOrigin = next.type === "stroke" ? { x: next.x, y: next.y } : null
+  const problem = applyPatch(next, { ...patch })
+  if (problem) return problem
+  if (next.type === "line") next = finishLine(current as LineElement, next, patch)
+  if (next.type === "stroke") {
+    if (!("points" in patch) && strokeOrigin && (next.x !== strokeOrigin.x || next.y !== strokeOrigin.y)) {
+      const dx = next.x - strokeOrigin.x
+      const dy = next.y - strokeOrigin.y
+      next = placeStroke({
+        ...next,
+        points: next.points.map((point) => ({ ...point, x: point.x + dx, y: point.y + dy })),
+      })
+    } else {
+      next = placeStroke(next)
+    }
+  }
+  if (next.type === "text") ensureFontLoaded(next.fontFamily, [next.fontWeight])
+  if (JSON.stringify(next) === before) return "noop"
+  elements[index] = next
+  if ("groupName" in patch && next.groupId) {
+    for (let i = 0; i < elements.length; i++) {
+      if (elements[i].groupId === next.groupId) {
+        elements[i] = { ...elements[i], groupName: next.groupName }
+      }
+    }
+  }
+  return "ok"
+}
+
+function imageHref(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 12_000_000) return null
+  if (/^data:image\/(?:png|jpe?g|gif|webp|svg\+xml)[;,]/i.test(value)) return value
+  try {
+    const url = new URL(value)
+    if (url.protocol !== "https:") return null
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+async function fetchImageBlob(href: string): Promise<Blob> {
+  const response = await fetch(href, { credentials: "omit", signal: AbortSignal.timeout(20_000) })
+  if (!response.ok) throw new Error("fetch failed")
+  const claimed = Number(response.headers.get("content-length") || 0)
+  if (claimed > MAX_IMAGE_BYTES) throw new Error("too large")
+  const bytes = await response.arrayBuffer()
+  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new Error("too large")
+  const type = response.headers.get("content-type")?.split(";")[0]?.trim() || "image/png"
+  if (!type.startsWith("image/") && type !== "application/octet-stream") throw new Error("not an image")
+  return new Blob([bytes], { type: type.startsWith("image/") ? type : "image/png" })
+}
+
+function summarize(el: Element): Element {
+  if (el.type !== "stroke" || el.points.length <= STROKE_SAMPLE_AT) return el
+  return { ...el, points: [...el.points.slice(0, 8), ...el.points.slice(-4)] }
+}
+
+export function getScene(): Scene {
+  const doc = useDoc.getState()
+  return {
+    elements: doc.elements.map((el) => summarize(structuredClone(el))),
+    artboard: structuredClone(doc.artboard),
+    camera: { ...doc.camera },
+  }
+}
+
+export function buildSystemPrompt(): string {
+  const scene = getScene()
+  let payload: Record<string, unknown> = { ...scene }
+  let json = JSON.stringify(payload)
+  if (json.length > SCENE_LIMIT) {
+    payload = {
+      ...scene,
+      elements: scene.elements.map((el) =>
+        el.type === "stroke" ? { ...el, points: el.points.slice(0, 2) } : el,
+      ),
+    }
+    json = JSON.stringify(payload)
+  }
+  if (json.length > SCENE_LIMIT) {
+    const elements = (payload.elements as Element[]) ?? []
+    let kept = elements.length
+    while (kept > 1 && json.length > SCENE_LIMIT) {
+      kept -= 1
+      json = JSON.stringify({
+        ...payload,
+        elements: elements.slice(elements.length - kept),
+        omittedBehind: elements.length - kept,
+      })
+    }
+    json = json.slice(0, SCENE_LIMIT)
+  }
+  return `${SCHEMA}\n\nCurrent scene:\n${json}`
+}
+
+function opList(input: unknown): unknown[] | null {
+  if (Array.isArray(input)) return input
+  if (isRecord(input) && Array.isArray(input.ops)) return input.ops
+  return null
+}
+
+export async function applyOps(input: unknown): Promise<ApplyResult> {
+  const list = opList(input)
+  if (!list) {
+    return { ok: false, applied: 0, errors: [{ index: -1, message: "Expected an operations array." }], createdIds: [] }
+  }
+  if (list.length > MAX_OPS) {
+    return {
+      ok: false,
+      applied: 0,
+      errors: [{ index: -1, message: `At most ${MAX_OPS} operations at once.` }],
+      createdIds: [],
+    }
+  }
+
+  const images = new Map<number, Blob | string>()
+  await Promise.all(
+    list.map(async (item, index) => {
+      if (!isRecord(item) || item.op !== "image") return
+      const href = imageHref(item.href)
+      if (!href) {
+        images.set(index, "Image URL must be an https or data:image URL.")
+        return
+      }
+      try {
+        images.set(index, await fetchImageBlob(href))
+      } catch {
+        images.set(index, "Couldn't fetch that image.")
+      }
+    }),
+  )
+
+  const doc = useDoc.getState()
+  let elements = structuredClone(doc.elements)
+  let artboard = structuredClone(doc.artboard)
+  const errors: ApplyIssue[] = []
+  const createdIds: string[] = []
+  let selection: string[] | null = null
+  let applied = 0
+  let dirty = false
+
+  const fail = (index: number, message: string) => errors.push({ index, message })
+  const changed = () => {
+    applied += 1
+    dirty = true
+  }
+
+  for (let index = 0; index < list.length; index++) {
+    const raw = list[index]
+    if (!isRecord(raw) || typeof raw.op !== "string") {
+      fail(index, "Each operation needs an op name.")
+      continue
+    }
+    if (raw.op === "update") {
+      const patch = isRecord(raw.patch) ? raw.patch : omit(raw, ["op", "id"])
+      const result = applyUpdate(elements, raw.id, patch)
+      if (result === "noop") continue
+      if (result !== "ok") fail(index, result)
+      else changed()
+      continue
+    }
+    if (raw.op === "add") {
+      const source = isRecord(raw.element) ? raw.element : omit(raw, ["op"])
+      const built = buildElement(source, elements)
+      if (typeof built === "string") {
+        fail(index, built)
+        continue
+      }
+      elements.push(built)
+      createdIds.push(built.id)
+      selection = [...(selection ?? []), built.id]
+      changed()
+      continue
+    }
+    if (raw.op === "remove" || raw.op === "duplicate" || raw.op === "reorder" || raw.op === "group" || raw.op === "ungroup") {
+      const ids = idList(raw.ids, raw.id)
+      if (!Array.isArray(ids)) {
+        fail(index, ids.error)
+        continue
+      }
+      const found = requireIds(elements, ids)
+      if (typeof found === "string") {
+        fail(index, found)
+        continue
+      }
+      if (raw.op === "remove") {
+        const drop = new Set(ids)
+        elements = dissolveSingletonGroups(elements.filter((el) => !drop.has(el.id)))
+        changed()
+        continue
+      }
+      if (raw.op === "duplicate") {
+        const copies = remapGroupIds(
+          found.map((el) => {
+            const copy = translateElement(structuredClone(el), 24, 24)
+            copy.id = uid()
+            return copy
+          }),
+          () => uid("grp"),
+        )
+        elements = dissolveSingletonGroups([...elements, ...copies])
+        const copyIds = copies.map((el) => el.id)
+        createdIds.push(...copyIds)
+        selection = copyIds
+        changed()
+        continue
+      }
+      if (raw.op === "reorder") {
+        if (raw.dir !== "up" && raw.dir !== "down" && raw.dir !== "top" && raw.dir !== "bottom") {
+          fail(index, "Reorder dir must be up, down, top, or bottom.")
+          continue
+        }
+        const next = reorderElements(elements, ids, raw.dir)
+        if (next.every((el, i) => el.id === elements[i]?.id)) continue
+        elements = next
+        changed()
+        continue
+      }
+      if (raw.op === "group") {
+        if (ids.length < 2) {
+          fail(index, "Group needs at least two elements.")
+          continue
+        }
+        const name = raw.name == null ? "Group" : textValue(raw.name, 80)
+        if (!name) {
+          fail(index, "Invalid group name.")
+          continue
+        }
+        const gid = uid("grp")
+        const idSet = new Set(ids)
+        const members = elements
+          .filter((el) => idSet.has(el.id))
+          .map((el) => ({ ...el, groupId: gid, groupName: name }))
+        const others = dissolveSingletonGroups(elements.filter((el) => !idSet.has(el.id)))
+        const front = elements.findLastIndex((el) => idSet.has(el.id))
+        const before = elements.slice(0, front).filter((el) => !idSet.has(el.id)).length
+        elements = [...others.slice(0, before), ...members, ...others.slice(before)]
+        selection = members.map((el) => el.id)
+        changed()
+        continue
+      }
+      const groupIds = new Set(found.filter((el) => el.groupId).map((el) => el.groupId as string))
+      if (groupIds.size === 0) {
+        fail(index, "Those elements are not grouped.")
+        continue
+      }
+      elements = elements.map((el) => {
+        if (!el.groupId || !groupIds.has(el.groupId)) return el
+        const next = { ...el }
+        delete next.groupId
+        delete next.groupName
+        return next
+      })
+      changed()
+      continue
+    }
+    if (raw.op === "artboard") {
+      const patch = isRecord(raw.patch) ? raw.patch : omit(raw, ["op"])
+      const unknown = Object.keys(patch).find((key) => !ARTBOARD_FIELDS.has(key))
+      if (unknown) {
+        fail(index, `Unknown field "${unknown}".`)
+        continue
+      }
+      if (Object.keys(patch).length === 0) {
+        fail(index, "Artboard patch is empty.")
+        continue
+      }
+      const next: Partial<Artboard> = { ...artboard }
+      let invalid = ""
+      for (const [key, value] of Object.entries(patch)) {
+        if (key === "enabled" || key === "slides") {
+          if (typeof value !== "boolean") invalid = `Invalid ${key}.`
+          else next[key] = value
+        } else if (key === "background") {
+          if (value === null) next.background = null
+          else {
+            const color = textValue(value, 40)
+            if (!color) invalid = "Invalid background."
+            else next.background = color
+          }
+        } else if (key === "slideAxis") {
+          if (value !== "horizontal" && value !== "vertical") invalid = "Invalid slideAxis."
+          else next.slideAxis = value
+        } else if (key === "x" || key === "y") {
+          const n = num(value, -1e6, 1e6)
+          if (n == null) invalid = `Invalid ${key}.`
+          else next[key] = n
+        } else if (key === "width" || key === "height" || key === "slideCount") {
+          const n = num(value, 1, 20000)
+          if (n == null) invalid = `Invalid ${key}.`
+          else next[key] = n
+        }
+        if (invalid) break
+      }
+      if (invalid) {
+        fail(index, invalid)
+        continue
+      }
+      const normalized = normalizeArtboard(next)
+      if (JSON.stringify(normalized) === JSON.stringify(artboard)) continue
+      artboard = normalized
+      changed()
+      continue
+    }
+    if (raw.op === "svg") {
+      const allowed = new Set(["op", "markup", "x", "y", "width", "height", "id", "name", "opacity", "rotation"])
+      const unknown = Object.keys(raw).find((key) => !allowed.has(key))
+      if (unknown) {
+        fail(index, `Unknown field "${unknown}".`)
+        continue
+      }
+      if (typeof raw.markup !== "string") {
+        fail(index, "SVG markup is required.")
+        continue
+      }
+      const clean = sanitizeSvgMarkup(raw.markup)
+      if (!clean) {
+        fail(index, "SVG markup could not be used.")
+        continue
+      }
+      const id = freshId(raw.id, elements)
+      if (typeof id !== "string") {
+        fail(index, id.error)
+        continue
+      }
+      const width = raw.width == null ? 240 : num(raw.width, 1, 20000)
+      const height = raw.height == null ? 180 : num(raw.height, 1, 20000)
+      const center = viewCenter()
+      const x = raw.x == null ? center.x - (width ?? 240) / 2 : num(raw.x, -1e6, 1e6)
+      const y = raw.y == null ? center.y - (height ?? 180) / 2 : num(raw.y, -1e6, 1e6)
+      const opacity = raw.opacity == null ? 1 : num(raw.opacity, 0, 1)
+      const rotation = raw.rotation == null ? 0 : num(raw.rotation, -3600, 3600)
+      if (width == null || height == null || x == null || y == null || opacity == null || rotation == null) {
+        fail(index, "Invalid SVG box.")
+        continue
+      }
+      const name = raw.name == null ? undefined : textValue(raw.name, 80)
+      if (raw.name != null && !name) {
+        fail(index, "Invalid name.")
+        continue
+      }
+      elements.push({
+        id,
+        type: "svg",
+        markup: clean.markup,
+        viewBox: clean.viewBox,
+        x,
+        y,
+        width,
+        height,
+        rotation,
+        opacity,
+        name: name || undefined,
+        shadow: useUI.getState().defaults.shadow ?? null,
+      })
+      createdIds.push(id)
+      selection = [...(selection ?? []), id]
+      changed()
+      continue
+    }
+    if (raw.op === "image") {
+      const allowed = new Set(["op", "href", "x", "y", "width", "height", "id", "name"])
+      const unknown = Object.keys(raw).find((key) => !allowed.has(key))
+      if (unknown) {
+        fail(index, `Unknown field "${unknown}".`)
+        continue
+      }
+      const loaded = images.get(index)
+      if (typeof loaded === "string") {
+        fail(index, loaded)
+        continue
+      }
+      if (!loaded) {
+        fail(index, "Couldn't fetch that image.")
+        continue
+      }
+      const id = freshId(raw.id, elements)
+      if (typeof id !== "string") {
+        fail(index, id.error)
+        continue
+      }
+      const projectId = useDoc.getState().projectId
+      if (!projectId) {
+        fail(index, "No project is open.")
+        continue
+      }
+      const x = raw.x == null ? null : num(raw.x, -1e6, 1e6)
+      const y = raw.y == null ? null : num(raw.y, -1e6, 1e6)
+      const width = raw.width == null ? null : num(raw.width, 1, 20000)
+      const height = raw.height == null ? null : num(raw.height, 1, 20000)
+      if ((raw.x != null && x == null) || (raw.y != null && y == null) || (raw.width != null && width == null) || (raw.height != null && height == null)) {
+        fail(index, "Invalid image box.")
+        continue
+      }
+      const name = raw.name == null ? "image" : textValue(raw.name, 80)
+      if (!name) {
+        fail(index, "Invalid name.")
+        continue
+      }
+      try {
+        const center = viewCenter()
+        const image = await createImageElement(projectId, loaded, {
+          x: (x ?? center.x) + (width ?? 0) / 2,
+          y: (y ?? center.y) + (height ?? 0) / 2,
+        }, name)
+        image.id = id
+        if (x != null) image.x = x
+        if (y != null) image.y = y
+        if (width != null) image.width = width
+        if (height != null) image.height = height
+        if (x == null) image.x = center.x - image.width / 2
+        if (y == null) image.y = center.y - image.height / 2
+        const defaults = useUI.getState().defaults
+        image.stroke = defaults.imageStroke
+        image.strokeWidth = defaults.imageStrokeWidth
+        image.shadow = defaults.shadow ?? null
+        elements.push(image)
+        createdIds.push(image.id)
+        selection = [...(selection ?? []), image.id]
+        changed()
+      } catch {
+        fail(index, "Couldn't store that image.")
+      }
+      continue
+    }
+    fail(index, `Unknown operation "${raw.op}".`)
+  }
+
+  if (dirty) {
+    useDoc.getState().pushHistory()
+    useDoc.setState({ elements: dissolveSingletonGroups(elements), artboard })
+    const alive = new Set(useDoc.getState().elements.map((el) => el.id))
+    const current = useUI.getState().selectedIds.filter((id) => alive.has(id))
+    useUI.getState().setSelection((selection ?? current).filter((id) => alive.has(id)))
+  }
+
+  return { ok: errors.length === 0, applied, errors, createdIds }
+}

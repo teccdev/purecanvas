@@ -7,6 +7,33 @@ import { makeArtboard, normalizeArtboard } from "./artboard";
 
 const LAST_KEY = "purecanvas-last-project";
 
+/* localStorage can throw in privacy modes or when storage is blocked; guard
+ * every access so a broken storage area degrades to "no last project" instead
+ * of rejecting app bootstrap or breaking project removal. */
+function safeGetLast(): string | null {
+    try {
+        return localStorage.getItem(LAST_KEY);
+    } catch {
+        return null;
+    }
+}
+
+function safeSetLast(id: string): void {
+    try {
+        localStorage.setItem(LAST_KEY, id);
+    } catch {
+        /* ignore: the last-project pointer just won't persist */
+    }
+}
+
+function safeClearLast(): void {
+    try {
+        localStorage.removeItem(LAST_KEY);
+    } catch {
+        /* ignore */
+    }
+}
+
 export function makeProject(name = "Untitled"): ProjectRecord {
     const now = Date.now();
     return {
@@ -38,7 +65,7 @@ export async function openProject(
     }
     const record = await db.projects.get(id);
     if (!record) return undefined;
-    localStorage.setItem(LAST_KEY, id);
+    safeSetLast(id);
     useUI.getState().clearSelection();
     useUI.getState().setEditingText(null);
     useUI.getState().setTool("select");
@@ -72,8 +99,7 @@ export async function removeProject(id: string): Promise<void> {
         await db.projects.delete(id);
         await db.assets.where("projectId").equals(id).delete();
     });
-    if (localStorage.getItem(LAST_KEY) === id)
-        localStorage.removeItem(LAST_KEY);
+    if (safeGetLast() === id) safeClearLast();
     if (useDoc.getState().projectId === id) {
         const next = await db.projects.orderBy("updatedAt").reverse().first();
         if (next) await openProject(next.id);
@@ -82,7 +108,7 @@ export async function removeProject(id: string): Promise<void> {
 }
 
 export async function bootstrapProject(): Promise<void> {
-    const lastId = localStorage.getItem(LAST_KEY);
+    const lastId = safeGetLast();
     if (lastId) {
         const opened = await openProject(lastId);
         if (opened) return;

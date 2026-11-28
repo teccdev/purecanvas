@@ -6,7 +6,7 @@ import { gradientId, linearGradientCoords } from "@/lib/gradient"
 import { shadowId } from "@/lib/shadow"
 import { shapePath } from "@/lib/shapes"
 import { fontString, wrapText } from "@/lib/text"
-import type { Element, IconElement, ImageElement, LineElement, Shadow, ShapeElement, StrokeElement, TextElement } from "@/lib/types"
+import type { Element, IconElement, ImageElement, LineElement, Shadow, ShapeElement, StrokeElement, SvgElement, TextElement } from "@/lib/types"
 import { uid } from "@/lib/id"
 
 /** Padding around an element's bounds so the shadow isn't clipped. */
@@ -286,6 +286,20 @@ function StrokeView({ el }: { el: StrokeElement }) {
   )
 }
 
+function SvgView({ el }: { el: SvgElement }) {
+  return (
+    <svg
+      x={0}
+      y={0}
+      width={el.width}
+      height={el.height}
+      viewBox={el.viewBox || "0 0 100 100"}
+      preserveAspectRatio="xMidYMid meet"
+      dangerouslySetInnerHTML={{ __html: el.markup }}
+    />
+  )
+}
+
 function ElementInner({ el, editing }: { el: Element; editing?: boolean }) {
   switch (el.type) {
     case "text":
@@ -300,6 +314,8 @@ function ElementInner({ el, editing }: { el: Element; editing?: boolean }) {
       return <IconView el={el} />
     case "stroke":
       return <StrokeView el={el} />
+    case "svg":
+      return <SvgView el={el} />
   }
 }
 

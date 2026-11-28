@@ -411,6 +411,12 @@ export function handleLogout(req: IncomingMessage, res: ServerResponse): void {
     sendJson(res, 405, { error: 'Method not allowed' })
     return
   }
+  // A cross-site form POST must not be able to force the admin's logout;
+  // mirror the same-origin check the login handler enforces.
+  if (!sameOrigin(req)) {
+    sendJson(res, 403, { error: 'Forbidden' })
+    return
+  }
   res.setHeader('Set-Cookie', clearAuthCookie(isSecureRequest(req)))
   redirect(res, '/analytics')
 }

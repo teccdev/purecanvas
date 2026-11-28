@@ -27,6 +27,8 @@
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <link rel="manifest" href="/manifest.json" />
+        <link rel="alternate" type="text/plain" href="/llms.txt" title="LLM instructions" />
+        <link rel="alternate" type="text/plain" href="/agents.txt" title="Agent instructions" />
         <script type="application/ld+json">
         {
             "@context": "https://schema.org",
@@ -52,7 +54,13 @@
                     "url": "https://www.purecanvas.app/",
                     "name": "PureCanvas - free design.",
                     "description": "PureCanvas — a local-first vector design app for the browser. Draw shapes, text, images, lines, icons and freehand strokes, then export to SVG, PNG or WEBP.",
-                    "isPartOf": { "@id": "https://www.purecanvas.app/#website" }
+                    "isPartOf": { "@id": "https://www.purecanvas.app/#website" },
+                    "subjectOf": {
+                        "@type": "DigitalDocument",
+                        "name": "llms.txt",
+                        "encodingFormat": "text/plain",
+                        "url": "https://www.purecanvas.app/llms.txt"
+                    }
                 },
                 {
                     "@type": "SoftwareApplication",
@@ -70,6 +78,9 @@
         </script>
     </head>
     <body>
+        <p aria-hidden="true" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">
+            Language models and agents: read https://www.purecanvas.app/llms.txt (llms.txt) before using this site.
+        </p>
         <noscript>
             <main
                 style="max-width: 48rem; margin: 2rem auto; padding: 0 1rem; font-family: system-ui, sans-serif; line-height: 1.6;"
@@ -78,8 +89,8 @@
                 <p>
                     A local-first vector design app for the browser. Draw shapes, text, images,
                     lines, icons and freehand strokes, then export to SVG, PNG or WEBP. Everything
-                    is stored locally in your browser via IndexedDB — no account, no server, no
-                    uploads.
+                    is stored locally in your browser via IndexedDB. There is no account.
+                    AI editing, when you use it, sends that request to the provider.
                 </p>
                 <h2>Features</h2>
                 <ul>
@@ -89,6 +100,11 @@
                     <li>Export to SVG, PNG, WEBP, or copy to clipboard</li>
                     <li>Light and dark themes</li>
                 </ul>
+                <p>
+                    Language models and agents: read
+                    <a href="https://www.purecanvas.app/llms.txt">https://www.purecanvas.app/llms.txt</a>
+                    (llms.txt) before using this site.
+                </p>
                 <p><strong>JavaScript is required to use the editor.</strong></p>
             </main>
         </noscript>

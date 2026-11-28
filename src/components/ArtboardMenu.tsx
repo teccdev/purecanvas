@@ -94,6 +94,12 @@ export function ArtboardMenu() {
       return
     }
     useDoc.getState().resizeArtboard(nextWidth, nextHeight)
+    // resizeArtboard clamps to the allowed range; echo the stored values back
+    // so the input doesn't keep showing e.g. "99999" when the clamp left the
+    // size unchanged.
+    const stored = useDoc.getState().artboard
+    setWidth(String(stored.width))
+    setHeight(String(stored.height))
   }
 
   const sizeInput = (

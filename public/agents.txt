@@ -1,0 +1,55 @@
+# PureCanvas agent instructions
+
+PureCanvas is a local-first vector editor at https://www.purecanvas.app/. Designs stay in the browser. These instructions are for an agent that can run JavaScript on the open editor page.
+
+The in-app "Edit with AI" chat is optional. `window.purecanvas` is available even when that chat is turned off.
+
+## Read and edit
+
+```js
+const scene = window.purecanvas.getScene()
+const result = await window.purecanvas.apply(ops)
+```
+
+`getScene()` returns `{ elements, artboard, camera }`. Image bytes are not included; an image element has `assetId`, `naturalWidth`, and `naturalHeight` only. A stroke longer than 24 points is sampled as its first 8 and last 4 points. Do not write `points` back unless you mean to replace the whole stroke.
+
+`apply` accepts an operations array, or `{ say, ops }`. It checks the list, then writes the document once as a single undo step. At most 40 operations. Unknown fields and edits to locked elements are rejected. `result` is `{ ok, applied, errors, createdIds }`. `errors` items are `{ index, message }`.
+
+Coordinates are world units. `x` and `y` are the top-left of an element's box. Later elements paint on top. Omit `id` to have one assigned. An id must match `^[A-Za-z0-9_-]{1,40}$`.
+
+## Operations
+
+- `{"op":"update","id":"...","patch":{}}`
+- `{"op":"add","type":"text|shape|line|icon|stroke", ...fields}` — omitted style fields use the current tool defaults. New objects land in the center of the view when `x` and `y` are omitted.
+- `{"op":"remove","ids":["..."]}`
+- `{"op":"duplicate","ids":["..."]}`
+- `{"op":"reorder","ids":["..."],"dir":"up|down|top|bottom"}` — `up` and `top` paint later.
+- `{"op":"group","ids":["..."],"name":"Group"}` — at least two elements.
+- `{"op":"ungroup","ids":["..."]}`
+- `{"op":"artboard","patch":{"enabled":true,"x":0,"y":0,"width":1920,"height":1080,"background":"#ffffff","slides":false,"slideCount":1,"slideAxis":"horizontal"}}`
+- `{"op":"svg","markup":"<svg viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"40\"/></svg>","x":0,"y":0,"width":240,"height":180}`
+- `{"op":"image","href":"https://example.com/image.png","x":0,"y":0,"width":320,"height":180}` — `href` is `https` or `data:image/...`. The browser fetches and stores it. Do not invent `assetId`.
+
+`add` can also use `{"op":"add","element":{...}}`. `id` may be passed instead of `ids` for a single element.
+
+## Fields
+
+Common: `x`, `y`, `width`, `height`, `rotation`, `opacity` (0–1), `name`, `hidden`, `locked`, `shadow` (`color`, `blur`, `offsetX`, `offsetY`, `opacity`), `groupName`.
+
+- text: `text`, `fontFamily`, `fontSize`, `fontWeight`, `color`, `align` (`left` | `center` | `right`), `lineHeight`, `stroke`, `strokeWidth`
+- shape: `shape` (`rect` | `ellipse` | `triangle` | `diamond` | `star` | `hexagon`), `fill`, `gradient` (`type` `linear` | `radial`, `angle`, `stops` of `{offset, color}`), `stroke`, `strokeWidth`, `filled`, `radius`
+- line: `x1`, `y1`, `x2`, `y2`, `strokeWidth`, `color`, `arrowStart`, `arrowEnd`, `rounded`. The box is derived from the endpoints.
+- icon: `lib` (`lucide` | `material`), `name` (the icon identifier), `color`, `strokeWidth`, `filled`, `fill`, `rounded`
+- stroke: `points` (`{x, y, pressure?}` in world space), `color`, `strokeWidth`, `variant` (`pen` | `highlighter`). Move one with `x` and `y`; width, height, and rotation are not editable.
+- svg: `markup`, `viewBox`
+- image: `radius`, `stroke`, `strokeWidth`. Pixels stay in IndexedDB.
+
+SVG markup is sanitized. `script`, `foreignObject`, `iframe`, event handlers, and remote URLs are removed. Use paths, shapes, and local presentation attributes. A fragment `href` or `data:image/...` reference is kept.
+
+Locked elements cannot be changed, including unlocking them. Unlock from the layers panel.
+
+## Chat
+
+The Edit with AI control sends a message and the current scene to the configured provider. PureCanvas does not save that prompt. Turning AI off removes the button and clears the in-tab transcript. It does not remove `window.purecanvas`.
+
+The free assistant is rate limited to 10 requests a minute, 100 an hour, and 200 a day. Burst, repeated, and fixed-interval traffic gets the same pause. An own key can be any OpenAI-compatible chat completions endpoint, saved in the browser and sent only with a chat request.

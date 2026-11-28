@@ -35,30 +35,93 @@ const DANGEROUS_SVG_ELEMENTS = new Set([
   "base",
 ])
 
-/**
- * Defense in depth for third-party SVG. Material icon markup is injected with
- * dangerouslySetInnerHTML, so strip anything that could execute or navigate.
- */
-function sanitizeSvgInner(svg: SVGSVGElement): string {
+const MAX_SVG_MARKUP = 100_000
+
+function isSafeLocalSvgRef(value: string): boolean {
+  if (value.startsWith("#")) return true
+  return /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml)[;,]/i.test(value)
+}
+
+function stripDangerousAttributes(node: globalThis.Element, allowRemote: boolean): void {
+  for (const attr of Array.from(node.attributes)) {
+    const attrName = attr.name.toLowerCase()
+    const raw = attr.value.trim()
+    const value = raw.toLowerCase()
+    if (attrName.startsWith("on")) {
+      node.removeAttribute(attr.name)
+      continue
+    }
+    if (
+      attrName === "style" &&
+      /javascript:|expression\s*\(|@import|url\s*\(/i.test(raw)
+    ) {
+      node.removeAttribute(attr.name)
+      continue
+    }
+    const isUrl = attrName === "href" || attrName === "xlink:href" || attrName === "src"
+    if (!isUrl) continue
+    if (/^(?:javascript|vbscript|data:text\/html):/.test(value)) {
+      node.removeAttribute(attr.name)
+      continue
+    }
+    if (!allowRemote && !isSafeLocalSvgRef(raw)) node.removeAttribute(attr.name)
+  }
+}
+
+function sanitizeSvgTree(svg: SVGSVGElement, allowRemote: boolean): void {
+  stripDangerousAttributes(svg, allowRemote)
   for (const node of Array.from(svg.querySelectorAll("*"))) {
     if (DANGEROUS_SVG_ELEMENTS.has(node.tagName.toLowerCase())) {
       node.remove()
       continue
     }
-    for (const attr of Array.from(node.attributes)) {
-      const attrName = attr.name.toLowerCase()
-      const value = attr.value.trim().toLowerCase()
-      if (attrName.startsWith("on")) {
-        node.removeAttribute(attr.name)
-      } else if (
-        (attrName === "href" || attrName === "xlink:href" || attrName === "src") &&
-        /^(?:javascript|vbscript|data:text\/html):/.test(value)
-      ) {
-        node.removeAttribute(attr.name)
-      }
-    }
+    stripDangerousAttributes(node, allowRemote)
   }
+}
+
+/**
+ * Defense in depth for third-party SVG. Material icon markup is injected with
+ * dangerouslySetInnerHTML, so strip anything that could execute or navigate.
+ */
+function sanitizeSvgInner(svg: SVGSVGElement): string {
+  sanitizeSvgTree(svg, true)
   return svg.innerHTML
+}
+
+export interface SanitizedSvg {
+  /** Inner markup of the SVG, safe to inject. */
+  markup: string
+  viewBox: string
+}
+
+/**
+ * Parse agent or user SVG into inner markup. Remote URLs are removed so the
+ * canvas does not request them. Returns null when the markup is empty or invalid.
+ */
+export function sanitizeSvgMarkup(source: string): SanitizedSvg | null {
+  if (typeof source !== "string") return null
+  const trimmed = source.trim()
+  if (!trimmed || trimmed.length > MAX_SVG_MARKUP) return null
+  const wrapped = /<svg[\s>]/i.test(trimmed)
+    ? trimmed
+    : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">${trimmed}</svg>`
+  const doc = new DOMParser().parseFromString(wrapped, "image/svg+xml")
+  if (doc.querySelector("parsererror")) return null
+  const svg = doc.querySelector("svg")
+  if (!svg) return null
+  sanitizeSvgTree(svg, false)
+  const markup = svg.innerHTML.trim()
+  if (!markup) return null
+  const viewBox = svg.getAttribute("viewBox")?.trim()
+  const width = Number(svg.getAttribute("width"))
+  const height = Number(svg.getAttribute("height"))
+  const box =
+    viewBox && /^[\d.\s,+-]+$/.test(viewBox)
+      ? viewBox
+      : Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+        ? `0 0 ${width} ${height}`
+        : "0 0 100 100"
+  return { markup, viewBox: box }
 }
 
 export async function loadMaterialIcon(
@@ -75,18 +138,27 @@ export async function loadMaterialIcon(
   const promise = (async (): Promise<MaterialIconData | null> => {
     try {
       const res = await fetch(`${MATERIAL_HOST}/${family}/${name}/${variant}/24px.svg`)
-      if (!res.ok) throw new Error("not found")
+      // Only cache definitive misses; a 5xx or a dropped connection may be
+      // transient, and caching those would blank the icon for the session.
+      if (!res.ok) {
+        if (res.status === 404 || res.status === 410) materialCache.set(key, null)
+        return null
+      }
       const text = await res.text()
       const doc = new DOMParser().parseFromString(text, "image/svg+xml")
       const svg = doc.querySelector("svg")
-      if (!svg) throw new Error("bad svg")
+      if (!svg) {
+        // A 200 that isn't SVG won't get better by retrying.
+        materialCache.set(key, null)
+        return null
+      }
       const viewBox = svg.getAttribute("viewBox") ?? "0 -960 960 960"
       const inner = sanitizeSvgInner(svg)
       const data = { viewBox, inner }
       materialCache.set(key, data)
       return data
     } catch {
-      materialCache.set(key, null)
+      // Transient network failure — don't cache, let the next render retry.
       return null
     } finally {
       materialPending.delete(key)

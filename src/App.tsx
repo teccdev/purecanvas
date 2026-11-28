@@ -18,6 +18,8 @@ import { bootstrapProject } from "@/lib/projects";
 import { ensureFontLoaded } from "@/lib/fonts";
 import { MobileWelcomeDialog } from "@/components/MobileWelcomeDialog";
 import { Presenter } from "@/components/Presenter";
+import { AiChat } from "@/components/AiChat";
+import { installPureCanvasAgent } from "@/lib/ai/bridge";
 
 let booted = false;
 
@@ -51,6 +53,7 @@ export default function App() {
     useEffect(() => {
         if (booted) return;
         booted = true;
+        installPureCanvasAgent();
         ensureFontLoaded("Inter");
         void bootstrapProject().catch((err: unknown) => {
             console.error("Failed to open workspace", err);
@@ -71,6 +74,7 @@ export default function App() {
                 <PropertiesPanel />
                 {layersOpen && <LayersPanel />}
                 <Toolbar />
+                <AiChat />
 
                 {isMobile && (
                     <button

@@ -7,8 +7,8 @@ import {
 
 /**
  * Short, plain-language privacy policy. Linked from the footer at /privacy.
- * Keep claims literal: analytics are first-party, cookie-free, and never use
- * IP addresses or cross-site identifiers.
+ * Keep claims literal. Analytics are first-party and cookie-free. Free AI
+ * counters store a hash of the IP, not the IP itself.
  */
 export function PrivacyPolicy() {
     const [sharing, setSharing] = useState(isDataSharingEnabled);
@@ -75,6 +75,26 @@ export function PrivacyPolicy() {
                         Pixabay; Pixabay’s own privacy policy applies to those
                         requests. Aggregated analytics are kept for up to 13
                         months.
+                    </p>
+                    <p>
+                        Using Edit with AI sends that message and the current
+                        design to the provider. PureCanvas does not save those
+                        prompts or designs, and does not use them for training.
+                        Chat text stays in the tab until you reload or turn AI
+                        off. The free assistant is OpenRouter, and OpenRouter’s
+                        policy applies to those requests. An API key you add is
+                        sent to the provider you chose; that request passes
+                        through PureCanvas and is not stored. The key remains
+                        in your browser. Free AI keeps a counter for the
+                        current minute (10), hour (100), and UTC day (200),
+                        each keyed by a hash of your IP address. A separate
+                        short-lived flag uses that same hash when requests
+                        arrive in a burst, repeat, or on a fixed interval. The
+                        IP and the prompt are not stored in these counters. The
+                        minute, hour, and day counters expire on that schedule,
+                        and the flag expires within a few minutes. This is
+                        separate from analytics, which do not store an IP
+                        address.
                     </p>
                     <div className="rounded-xl border border-border bg-muted/40 p-5 sm:p-6">
                         {sharing ? (

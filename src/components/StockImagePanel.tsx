@@ -85,7 +85,7 @@ export function StockImagePanel() {
 
   const placeImage = useCallback(
     async (image: StockImage) => {
-      const { projectId, addElements, camera } = useDoc.getState()
+      const { projectId, addElements } = useDoc.getState()
       setPlacingId(image.id)
       try {
         let blob: Blob
@@ -102,6 +102,10 @@ export function StockImagePanel() {
         } else {
           blob = await fetchImageBlob(image.webformatURL)
         }
+        // Read the camera after the (slow) fetches: the user may have panned
+        // or zoomed while the image loaded, and it should land in the current
+        // viewport, not the one captured before the fetch.
+        const camera = useDoc.getState().camera
         const center = screenToWorld(
           { x: window.innerWidth / 2, y: window.innerHeight / 2 },
           camera

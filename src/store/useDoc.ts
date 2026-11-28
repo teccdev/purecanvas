@@ -241,7 +241,9 @@ export const useDoc = create<DocState>((set, get) => ({
     const next = normalizeArtboard({
       ...s.artboard,
       slides: enabled,
-      slideCount: enabled ? Math.max(2, s.artboard.slideCount) : 1,
+      // Keep the count when disabling so re-enabling doesn't reset a long
+      // strip; slideTotal() already reports 1 while slides are off.
+      slideCount: enabled ? Math.max(2, s.artboard.slideCount) : s.artboard.slideCount,
     })
     if (sameArtboard(s.artboard, next)) return
     s.pushHistory()

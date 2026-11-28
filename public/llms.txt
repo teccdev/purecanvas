@@ -2,14 +2,21 @@
 
 > A local-first vector design app for the browser.
 
-PureCanvas is a privacy-first, browser-based vector design tool. Everything is
-stored locally in your browser — no account, no server, no uploads. Works fully offline.
-PureCanvas is also open-source and designed to be user-friendly and agent-friendly.
+PureCanvas is a privacy-first, browser-based vector design tool. Projects and
+images stay in the browser. There is no account. Core editing works offline;
+stock image search, some fonts, and Edit with AI need a connection. An AI edit
+is sent only when someone asks for one, and the design is not saved on the
+server. PureCanvas is open-source and designed to be user-friendly and
+agent-friendly.
 
 ## Key pages
 - [Home](https://www.purecanvas.app/): The full vector design editor with an
   infinite dot-grid canvas, tools (Select, Text, Image, Line, Shape, Icon, Pen),
   layers, undo/redo, and export to SVG, PNG, WEBP, or direct clipboard copy.
 
+## Agents
+- [Agent instructions](https://www.purecanvas.app/agents.txt): How an agent reads
+  the open canvas and edits it with `window.purecanvas`.
+
 ## Source
-- [GitHub](https://github.com/teccdev): Source code and development guide.
+- [GitHub](https://github.com/teccdev/purecanvas): Source code and development guide.

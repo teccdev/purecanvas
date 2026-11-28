@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { db } from "@/lib/db"
+import { toast } from "@/components/ui/toast"
 import { useDoc } from "@/store/useDoc"
 import { useUI } from "@/store/useUI"
 import { createAndOpenProject, openProject, removeProject, renameProject } from "@/lib/projects"
@@ -133,8 +134,14 @@ export function ProjectsDialog() {
                       type="button"
                       className="flex min-w-0 flex-1 flex-col items-start text-left"
                       onClick={async () => {
-                        await openProject(p.id)
-                        setOpen(false)
+                        const opened = await openProject(p.id)
+                        if (opened) {
+                          setOpen(false)
+                        } else {
+                          // The record vanished (e.g. deleted in another tab);
+                          // don't just close the dialog and pretend it worked.
+                          toast.add({ title: "Couldn't open that project" })
+                        }
                       }}
                     >
                       <span className="w-full truncate text-sm">{p.name}</span>

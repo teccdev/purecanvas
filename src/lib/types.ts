@@ -1,4 +1,4 @@
-export type ElementType = "text" | "image" | "line" | "shape" | "icon" | "stroke"
+export type ElementType = "text" | "image" | "line" | "shape" | "icon" | "stroke" | "svg"
 
 export interface Shadow {
   /** Shadow color (hex or rgba). */
@@ -139,6 +139,15 @@ export interface StrokeElement extends ElementBase {
   variant: "pen" | "highlighter"
 }
 
+/** Sanitized SVG markup drawn inside the element's box. */
+export interface SvgElement extends ElementBase {
+  type: "svg"
+  /** Inner markup only. Scripts, foreign objects, and event handlers are removed. */
+  markup: string
+  /** Source viewBox, used to scale `markup` into the element box. */
+  viewBox: string
+}
+
 export type Element =
   | TextElement
   | ImageElement
@@ -146,6 +155,7 @@ export type Element =
   | ShapeElement
   | IconElement
   | StrokeElement
+  | SvgElement
 
 export interface Camera {
   x: number

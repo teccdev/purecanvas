@@ -14,9 +14,26 @@ agent-friendly.
   infinite dot-grid canvas, tools (Select, Text, Image, Line, Shape, Icon, Pen),
   layers, undo/redo, and export to SVG, PNG, WEBP, or direct clipboard copy.
 
+## Agent API
+On the open editor page, an agent can read and edit the design with plain JSON
+from the page's own JavaScript (not an isolated sandbox):
+
+```js
+const scene = window.purecanvas.getScene() // { elements, artboard, camera }
+await window.purecanvas.apply([
+  { op: "add", type: "shape", shape: "rect", x: 0, y: 0, width: 240, height: 140, fill: "#818cf8" },
+])
+```
+
+`apply` takes an operations array, `{ say, ops }`, or one operation object.
+It works even when the Edit with AI chat is turned off. Do not write the
+project's IndexedDB records directly: the app does not observe external writes
+and autosave can overwrite them. Field lists and examples:
+[agents.txt](https://www.purecanvas.app/agents.txt).
+
 ## Agents
-- [Agent instructions](https://www.purecanvas.app/agents.txt): How an agent reads
-  the open canvas and edits it with `window.purecanvas`.
+- [Agent instructions](https://www.purecanvas.app/agents.txt): Operations,
+  fields, and examples for reading and editing the open canvas.
 
 ## Source
 - [GitHub](https://github.com/teccdev/purecanvas): Source code and development guide.

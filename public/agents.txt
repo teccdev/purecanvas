@@ -2,7 +2,7 @@
 
 PureCanvas is a local-first vector editor at https://www.purecanvas.app/. Designs stay in the browser. These instructions are for an agent that can run JavaScript on the open editor page.
 
-The in-app "Edit with AI" chat is optional. `window.purecanvas` is available even when that chat is turned off.
+The in-app "Edit with AI" chat is optional. `window.purecanvas` is available even when that chat is turned off. It is installed at page load in the page's main JavaScript world, so evaluate in the page context rather than an isolated sandbox. If it is missing, reload the editor once. Never write the project's IndexedDB records directly; the app does not observe those writes and autosave can overwrite them.
 
 ## Read and edit
 
@@ -13,7 +13,7 @@ const result = await window.purecanvas.apply(ops)
 
 `getScene()` returns `{ elements, artboard, camera }`. Image bytes are not included; an image element has `assetId`, `naturalWidth`, and `naturalHeight` only. A stroke longer than 24 points is sampled as its first 8 and last 4 points. Do not write `points` back unless you mean to replace the whole stroke.
 
-`apply` accepts an operations array, or `{ say, ops }`. It checks the list, then writes the document once as a single undo step. At most 40 operations. Unknown fields and edits to locked elements are rejected. `result` is `{ ok, applied, errors, createdIds }`. `errors` items are `{ index, message }`.
+`apply` accepts an operations array, `{ say, ops }`, or a single operation object. It checks the list, then writes the document once as a single undo step. At most 40 operations. Unknown fields and edits to locked elements are rejected. `result` is `{ ok, applied, errors, createdIds }`. `errors` items are `{ index, message }`.
 
 Coordinates are world units. `x` and `y` are the top-left of an element's box. Later elements paint on top. Omit `id` to have one assigned. An id must match `^[A-Za-z0-9_-]{1,40}$`.
 

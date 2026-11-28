@@ -692,16 +692,30 @@ export function buildSystemPrompt(): string {
   return `${SCHEMA}\n\nCurrent scene:\n${json}`
 }
 
+const INSTALL_HINT = '`window.purecanvas` is installed at page load. If it is missing, reload the editor once.'
+
 function opList(input: unknown): unknown[] | null {
   if (Array.isArray(input)) return input
   if (isRecord(input) && Array.isArray(input.ops)) return input.ops
+  // Accept a single operation object so `apply({ op: "add", ... })` works.
+  if (isRecord(input) && typeof input.op === "string") return [input]
   return null
 }
 
 export async function applyOps(input: unknown): Promise<ApplyResult> {
   const list = opList(input)
   if (!list) {
-    return { ok: false, applied: 0, errors: [{ index: -1, message: "Expected an operations array." }], createdIds: [] }
+    return {
+      ok: false,
+      applied: 0,
+      errors: [
+        {
+          index: -1,
+          message: 'Pass an array of operations, or a single { op: "..." } object. ' + INSTALL_HINT,
+        },
+      ],
+      createdIds: [],
+    }
   }
   if (list.length > MAX_OPS) {
     return {

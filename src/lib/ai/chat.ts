@@ -352,7 +352,7 @@ export async function sendAiEdit(
   // Never report success for an edit that did not land.
   if (appliedTotal === 0 && issues.length > 0) {
     return {
-      status: `Couldn't apply that: ${clip(first ?? "unknown error", 200)}`,
+      status: `Couldn't apply that: ${clip(first ?? "unknown error", 300)}`,
       remaining: null,
       ok: false,
     }
@@ -361,10 +361,10 @@ export async function sendAiEdit(
     pushAiTurn("user", message)
     pushAiTurn("assistant", JSON.stringify(final))
   }
-  const say = clip(final?.say || (appliedTotal > 0 ? "Edited." : "No changes."))
+  const say = clip(final?.say || (appliedTotal > 0 ? "Edited." : "No changes."), 2000)
   const skipped =
     issues.length > 0
-      ? ` ${issues.length} skipped${first ? `: ${clip(first, 140)}` : "."}`
+      ? ` ${issues.length} skipped${first ? `: ${clip(first, 240)}` : "."}`
       : ""
   const prefix = issues.length > 0 ? `Partially applied · ${say}` : say
   return { status: `${prefix}${skipped}`, remaining: null, ok: true }

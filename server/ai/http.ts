@@ -329,17 +329,29 @@ export async function handleAiChat(req: IncomingMessage, res: ServerResponse): P
     referer = false
   }
 
-  const upstreamBody = JSON.stringify({
-    model,
-    messages,
-    temperature: 0.2,
-    max_tokens: 8000,
-    response_format: { type: 'json_object' },
-  })
+  // The model's 1M-token context is input, not output. A full deck needs room
+  // for every operation, so give the free model a large output budget. Own-key
+  // providers often allow less, so start lower and fall back on a 400.
+  const preferredMax = mode === 'free' ? 32_000 : 16_000
+  const FALLBACK_MAX = 8_000
+  const bodyFor = (tokens: number, jsonMode = true): string =>
+    JSON.stringify({
+      model,
+      messages,
+      temperature: 0.2,
+      max_tokens: tokens,
+      ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    })
 
   try {
     const started = Date.now()
-    const upstream = await postProvider(endpoint, key, upstreamBody, referer)
+    let maxTokens = preferredMax
+    let upstream = await postProvider(endpoint, key, bodyFor(maxTokens), referer)
+    if (upstream.status === 400 && maxTokens > FALLBACK_MAX) {
+      // Some providers reject a max_tokens above their own limit.
+      maxTokens = FALLBACK_MAX
+      upstream = await postProvider(endpoint, key, bodyFor(maxTokens), referer)
+    }
     if (!upstream.ok) {
       console.error('[ai] provider status', upstream.status)
       if (release) await release()
@@ -357,7 +369,7 @@ export async function handleAiChat(req: IncomingMessage, res: ServerResponse): P
           ? await postProvider(
               endpoint,
               key,
-              JSON.stringify({ model, messages, temperature: 0.2, max_tokens: 8000 }),
+              bodyFor(maxTokens, false),
               referer,
               30_000,
             )

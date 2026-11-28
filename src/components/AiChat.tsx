@@ -99,7 +99,7 @@ export function AiChat() {
             </button>
             {open && (
                 <form
-                    className="flex w-[min(16rem,calc(100vw-5.5rem))] flex-col gap-2 rounded-2xl border border-border bg-background/95 p-2 shadow-lg backdrop-blur-md"
+                    className="flex w-[min(24rem,calc(100vw-5.5rem))] flex-col gap-2 rounded-2xl border border-border bg-background/95 p-2 shadow-lg backdrop-blur-md"
                     onSubmit={(event) => {
                         event.preventDefault();
                         void send();
@@ -135,7 +135,7 @@ export function AiChat() {
                         </div>
                     )}
                     <p
-                        className="line-clamp-3 text-xs text-muted-foreground"
+                        className="max-h-[42vh] overflow-y-auto whitespace-pre-wrap text-[13px] leading-relaxed text-muted-foreground"
                         role="status"
                     >
                         {status}

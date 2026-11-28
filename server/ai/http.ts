@@ -1,6 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { clientIp, takeFreeSlot } from './quota.js'
+import { clientIp, isQuotaDeny, takeFreeSlot } from './quota.js'
 
 export const FREE_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
@@ -118,7 +118,7 @@ async function assertPublicHttps(target: string): Promise<URL> {
   }
   if (isPrivateIp(host)) throw new Error('private')
   const addresses = await lookup(host, { all: true, verbatim: true })
-  if (addresses.length === 0 || addresses.some((entry) => isPrivateIp(entry.address))) {
+  if (addresses.length === 0 || addresses.some((entry: { address: string }) => isPrivateIp(entry.address))) {
     throw new Error('private')
   }
   return url
@@ -232,7 +232,7 @@ export async function handleAiChat(req: IncomingMessage, res: ServerResponse): P
       sendJson(res, 503, { error: 'Free AI is not configured.' })
       return
     }
-    if (!slot.ok) {
+    if (isQuotaDeny(slot)) {
       sendJson(res, slot.status, { error: slot.error })
       return
     }

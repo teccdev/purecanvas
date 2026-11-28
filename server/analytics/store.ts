@@ -8,6 +8,16 @@ export type StoreResult =
   | { configured: true; store: AnalyticsStore }
   | { configured: false; reason: string }
 
+/**
+ * Explicit predicate: Vercel's per-function type check runs without strict
+ * mode, where `!result.configured` does not narrow the union.
+ */
+export function isStoreUnconfigured(
+  result: StoreResult,
+): result is { configured: false; reason: string } {
+  return result.configured === false
+}
+
 let localStore: LocalStore | null = null
 let redisStore: RedisStore | null = null
 

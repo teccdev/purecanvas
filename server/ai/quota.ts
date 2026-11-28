@@ -134,6 +134,14 @@ export interface QuotaDeny {
   error: string
 }
 
+/**
+ * Explicit predicate so the deny branch type-checks even when the compiler
+ * runs without strict mode (Vercel's per-function check disables it).
+ */
+export function isQuotaDeny(slot: QuotaTake | QuotaDeny): slot is QuotaDeny {
+  return slot.ok === false
+}
+
 function deny(): QuotaDeny {
   return { ok: false, status: 429, error: RATE_LIMIT_MESSAGE }
 }

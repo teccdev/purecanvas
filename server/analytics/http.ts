@@ -11,7 +11,7 @@ import {
   recordLoginFailure,
   serializeAuthCookie,
 } from './auth.js'
-import { getStore } from './store.js'
+import { getStore, isStoreUnconfigured } from './store.js'
 import {
   renderDashboard,
   renderDashboardError,
@@ -255,7 +255,7 @@ export async function handleCollect(req: IncomingMessage, res: ServerResponse): 
     }
 
     const storeResult = getStore()
-    if (!storeResult.configured) {
+    if (isStoreUnconfigured(storeResult)) {
       logStorageOnce()
       sendEmpty(res)
       return
@@ -326,7 +326,7 @@ export async function handleDashboard(req: IncomingMessage, res: ServerResponse)
   }
 
   const storeResult = getStore()
-  if (!storeResult.configured) {
+  if (isStoreUnconfigured(storeResult)) {
     sendHtml(
       res,
       renderSetup({
@@ -431,7 +431,7 @@ export async function handleStats(req: IncomingMessage, res: ServerResponse): Pr
     return
   }
   const storeResult = getStore()
-  if (!storeResult.configured) {
+  if (isStoreUnconfigured(storeResult)) {
     sendJson(res, 503, { error: storeResult.reason })
     return
   }

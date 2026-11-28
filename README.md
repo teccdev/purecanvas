@@ -35,10 +35,11 @@ the page, ask for one.
 - **Layers**, **undo/redo**, keyboard shortcuts, and light/dark themes
   (dark by default).
 - **Edit with AI**: a small bottom-left chat that can read and change the
-  current design, reorder layers, and (on models that support vision) request a
-  rendered view of the canvas or of a placed image. PureCanvas free uses
-  OpenRouter (`deepseek/deepseek-v4.1-flash-1017`), limited to 10 requests a
-  minute, 100 an hour, and 200 a day. You can turn AI off, or use your own
+  current design and reorder layers. On models that support vision it also sees
+  a rendered picture of the design in every message, and can ask for a closer
+  view of a placed image. PureCanvas free uses OpenRouter
+  (`deepseek/deepseek-v4.1-flash-1017`), limited to 10 requests a minute, 100
+  an hour, and 200 a day. You can turn AI off, or use your own
   OpenAI-compatible key. Agents on the page can use the same edit format
   through `window.purecanvas` (see `public/agents.txt`).
 

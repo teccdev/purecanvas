@@ -31,7 +31,7 @@ Every element in the scene has a `layer` index: 0 is the bottom, the highest ind
 - `{"op":"artboard","patch":{"enabled":true,"x":0,"y":0,"width":1920,"height":1080,"background":"#ffffff","slides":false,"slideCount":1,"slideAxis":"horizontal"}}`
 - `{"op":"svg","markup":"<svg viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"40\"/></svg>","x":0,"y":0,"width":240,"height":180}`
 - `{"op":"image","href":"https://example.com/image.png","x":0,"y":0,"width":320,"height":180}` — `href` is `https` or `data:image/...`. The browser fetches and stores it. Do not invent `assetId`.
-- `{"op":"view","target":"canvas"}` or `{"op":"view","target":"image","id":"..."}` — in the in-app chat, asks to see a rendered picture of the whole design or of one image element before you continue. Request at most two views per message. `window.purecanvas.apply` ignores this operation.
+- `{"op":"view","target":"canvas"}` or `{"op":"view","target":"image","id":"..."}` — in the in-app chat, asks to see a rendered picture of the whole design or of one image element in detail. Use the image element's `id`, not its `assetId`. A rendered picture of the design is already attached to each message on models with vision; request a view for a specific image or after a large change. At most two views per message. `window.purecanvas.apply` ignores this operation.
 
 `add` can also use `{"op":"add","element":{...}}`. `id` may be passed instead of `ids` for a single element. `layer` may be placed next to `op` on an add.
 

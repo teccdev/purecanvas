@@ -6,6 +6,8 @@ import { useDoc } from "@/store/useDoc"
 const MAX_SIDE = 1024
 const JPEG_QUALITY = 0.85
 
+export type ImageView = { url: string } | { error: string }
+
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -60,9 +62,17 @@ export async function renderDesignView(): Promise<string | null> {
   return shrink(await blobToDataUrl(blob))
 }
 
-/** Render one placed image asset as a JPEG data URL. */
-export async function renderImageAsset(assetId: string): Promise<string | null> {
-  const asset = await db.assets.get(assetId)
-  if (!asset?.blob) return null
-  return shrink(await blobToDataUrl(asset.blob))
+/**
+ * Render one placed image. Accepts the element id (what the scene shows) or,
+ * as a fallback, the asset id itself.
+ */
+export async function renderImageView(id: string): Promise<ImageView> {
+  const element = useDoc.getState().elements.find((el) => el.id === id)
+  if (!element) return { error: `No element with id ${id}. Pass an image element id.` }
+  if (element.type !== "image") {
+    return { error: `Element ${id} is a ${element.type}, not an image.` }
+  }
+  const asset = await db.assets.get(element.assetId)
+  if (!asset?.blob) return { error: `That image element (${id}) has no stored picture.` }
+  return { url: await shrink(await blobToDataUrl(asset.blob)) }
 }

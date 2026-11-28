@@ -103,7 +103,7 @@ Operations:
 - {"op":"artboard","patch":{"width":1920,"height":1080,"background":"#ffffff","slides":false,"slideCount":1,"slideAxis":"horizontal"}}
 - {"op":"svg","markup":"<svg viewBox=\\"0 0 100 100\\">...</svg>","x":0,"y":0,"width":240,"height":180}
 - {"op":"image","href":"https://... or data:image/...","x":0,"y":0,"width":320,"height":180}
-- {"op":"view","target":"canvas"} or {"op":"view","target":"image","id":"..."} — ask to see a rendered picture of the whole design or of one image element before deciding edits. The in-app chat attaches it; you may request at most two views.
+- {"op":"view","target":"canvas"} or {"op":"view","target":"image","id":"..."} — ask to see a rendered picture of the whole design or of one image element in detail. Use the element id of the image (not its assetId). A rendered picture of the design is already attached to every user message when the model can see images, so request a view mainly for a specific image element or after a large change. At most two views per message.
 
 Layers: each element in the scene has a layer index. 0 is the bottom, the highest index paints on top. Use layer in an update patch or an add operation to control overlap (for example, put a background at layer 0).
 

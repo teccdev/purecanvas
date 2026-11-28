@@ -1,6 +1,7 @@
-import { applyOps, buildSystemPrompt } from "@/lib/ai/protocol"
+import { applyOps, buildSystemPrompt, type ApplyIssue } from "@/lib/ai/protocol"
 import { aiTranscript, getAiSettings, pushAiTurn, type AiSettings } from "@/lib/ai/settings"
-import { renderDesignView, renderImageView } from "@/lib/ai/vision"
+import { renderDesignViews, renderImageView } from "@/lib/ai/vision"
+import { searchPixabay, type PixabayImageType } from "@/lib/pixabay"
 
 export interface ChatOutcome {
   status: string
@@ -13,11 +14,18 @@ interface ViewRequest {
   id: string | null
 }
 
+interface SearchRequest {
+  q: string
+  type: PixabayImageType
+  count: number
+}
+
 type ChatMessage = { role: "system" | "user" | "assistant"; content: unknown }
 
-/** At most this many image rounds per message (each costs a provider request). */
-const MAX_VIEW_ROUNDS = 2
+/** Rounds that may fetch a picture or search the stock library. */
+const MAX_LOOK_ROUNDS = 3
 const MAX_VIEWS = 3
+const MAX_SEARCHES = 2
 
 /**
  * Set once a provider rejects image parts. Keyed by model so switching to a
@@ -52,12 +60,16 @@ export function parseModelReply(raw: string): { say: string; ops: unknown } | nu
   }
 }
 
-function viewRequests(ops: unknown): ViewRequest[] {
+function opList(ops: unknown): Record<string, unknown>[] {
   if (!Array.isArray(ops)) return []
+  return ops.filter(
+    (op): op is Record<string, unknown> => !!op && typeof op === "object" && !Array.isArray(op)
+  )
+}
+
+function viewRequests(ops: unknown): ViewRequest[] {
   const views: ViewRequest[] = []
-  for (const op of ops) {
-    if (!op || typeof op !== "object") continue
-    const raw = op as Record<string, unknown>
+  for (const raw of opList(ops)) {
     if (raw.op !== "view") continue
     views.push({
       target: raw.target === "image" ? "image" : "canvas",
@@ -66,6 +78,24 @@ function viewRequests(ops: unknown): ViewRequest[] {
     if (views.length >= MAX_VIEWS) break
   }
   return views
+}
+
+function searchRequests(ops: unknown): SearchRequest[] {
+  const requests: SearchRequest[] = []
+  for (const raw of opList(ops)) {
+    if (raw.op !== "search") continue
+    const q = typeof raw.q === "string" ? raw.q.trim().slice(0, 120) : ""
+    if (!q) continue
+    const type: PixabayImageType =
+      raw.type === "illustration" || raw.type === "vector" ? raw.type : "photo"
+    const count =
+      typeof raw.count === "number" && Number.isFinite(raw.count)
+        ? Math.min(8, Math.max(1, Math.round(raw.count)))
+        : 6
+    requests.push({ q, type, count })
+    if (requests.length >= MAX_SEARCHES) break
+  }
+  return requests
 }
 
 function hasImages(messages: ChatMessage[]): boolean {
@@ -86,6 +116,24 @@ function disabledInput(messages: ChatMessage[]): ChatMessage[] {
   )
 }
 
+const CURRENT_ONLY = "The design as it is now, including edits from your last reply."
+
+/** Pictures of the current design, one per slide when slides are on. */
+async function designParts(): Promise<unknown[]> {
+  try {
+    const views = await renderDesignViews()
+    const parts: unknown[] = []
+    if (views.length > 1) parts.push({ type: "text", text: "Rendered slides:" })
+    for (const view of views) {
+      parts.push({ type: "text", text: `${view.label}:` })
+      if (view.url) parts.push({ type: "image_url", image_url: { url: view.url } })
+    }
+    return parts
+  } catch {
+    return []
+  }
+}
+
 async function buildViewParts(views: ViewRequest[]): Promise<unknown[]> {
   const parts: unknown[] = []
   for (const view of views) {
@@ -100,16 +148,19 @@ async function buildViewParts(views: ViewRequest[]): Promise<unknown[]> {
           parts.push({ type: "text", text: picture.error })
           continue
         }
-        parts.push({ type: "text", text: `Image element ${view.id}:` })
+        parts.push({ type: "text", text: `${CURRENT_ONLY} Image element ${view.id}:` })
         parts.push({ type: "image_url", image_url: { url: picture.url } })
         continue
       }
-      const url = await renderDesignView()
-      if (url) {
-        parts.push({ type: "text", text: "Rendered design:" })
-        parts.push({ type: "image_url", image_url: { url } })
-      } else {
+      const design = await renderDesignViews()
+      if (design.length === 0) {
         parts.push({ type: "text", text: "The design is empty." })
+        continue
+      }
+      parts.push({ type: "text", text: CURRENT_ONLY })
+      for (const viewPart of design) {
+        parts.push({ type: "text", text: `${viewPart.label}:` })
+        if (viewPart.url) parts.push({ type: "image_url", image_url: { url: viewPart.url } })
       }
     } catch {
       parts.push({ type: "text", text: "That view could not be rendered." })
@@ -118,10 +169,41 @@ async function buildViewParts(views: ViewRequest[]): Promise<unknown[]> {
   return parts
 }
 
+async function buildSearchParts(requests: SearchRequest[]): Promise<unknown[]> {
+  const parts: unknown[] = []
+  for (const request of requests) {
+    try {
+      const data = await searchPixabay(request.q, request.type, 1)
+      const hits = data.hits.slice(0, request.count)
+      if (hits.length === 0) {
+        parts.push({
+          type: "text",
+          text: `No Pixabay ${request.type}s matched "${request.q}". Try a simpler query.`,
+        })
+        continue
+      }
+      const lines = hits.map(
+        (hit, i) =>
+          `${i + 1}. ${clip(hit.tags, 100)} — ${hit.webformatWidth}x${hit.webformatHeight} — ${hit.webformatURL}`
+      )
+      parts.push({
+        type: "text",
+        text: `Pixabay ${request.type} results for "${request.q}":\n${lines.join("\n")}\nUse one of these exact URLs in an image operation. Do not invent or change URLs.`,
+      })
+    } catch (err) {
+      parts.push({
+        type: "text",
+        text: `Pixabay search failed: ${err instanceof Error ? err.message : "unknown error"}`,
+      })
+    }
+  }
+  return parts
+}
+
 async function requestChat(
   settings: AiSettings,
   messages: ChatMessage[]
-): Promise<{ ok: true; content: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; content: string; truncated: boolean } | { ok: false; error: string }> {
   const body: Record<string, unknown> = { mode: settings.mode, messages }
   if (settings.mode === "byok") {
     body.baseUrl = settings.baseUrl
@@ -136,11 +218,12 @@ async function requestChat(
   const payload = (await response.json().catch(() => null)) as {
     content?: string
     error?: string
+    truncated?: boolean
   } | null
   if (!response.ok || !payload) {
     return { ok: false, error: payload?.error || "The assistant could not be reached." }
   }
-  return { ok: true, content: payload.content || "" }
+  return { ok: true, content: payload.content || "", truncated: payload.truncated === true }
 }
 
 export async function sendAiEdit(
@@ -154,21 +237,14 @@ export async function sendAiEdit(
     visionRejected = false
   }
 
-  // Attach a rendered view of the design to every message so a vision model
-  // actually sees the current state instead of guessing from coordinates.
+  // Attach a picture of the design to every message so a vision model actually
+  // sees the current state instead of guessing from coordinates.
   let userContent: unknown = message
   if (!visionRejected) {
     onStatus?.("Reading the design…")
-    try {
-      const url = await renderDesignView()
-      if (url) {
-        userContent = [
-          { type: "text", text: message },
-          { type: "image_url", image_url: { url } },
-        ]
-      }
-    } catch {
-      /* send text only */
+    const pictures = await designParts()
+    if (pictures.length > 0) {
+      userContent = [{ type: "text", text: message }, ...pictures]
     }
   }
 
@@ -177,9 +253,11 @@ export async function sendAiEdit(
     ...aiTranscript(),
     { role: "user", content: userContent },
   ]
-  let viewsLeft = MAX_VIEW_ROUNDS
+  let lookRounds = MAX_LOOK_ROUNDS
   let fallbackUsed = false
   let final: { say: string; ops: unknown } | null = null
+  let appliedTotal = 0
+  const issues: ApplyIssue[] = []
 
   for (;;) {
     const sent = await requestChat(settings, messages)
@@ -188,23 +266,76 @@ export async function sendAiEdit(
       // stop attaching for this model session.
       if (!fallbackUsed && hasImages(messages)) {
         fallbackUsed = true
-        viewsLeft = 0
+        lookRounds = 0
         visionRejected = true
         messages = disabledInput(messages)
         continue
       }
+      if (appliedTotal > 0) {
+        return {
+          status: `Applied ${appliedTotal} edit${appliedTotal === 1 ? "" : "s"}, then stopped: ${sent.error}`,
+          remaining: null,
+          ok: true,
+        }
+      }
       return { status: sent.error, remaining: null, ok: false }
     }
     const parsed = parseModelReply(sent.content)
-    if (!parsed) return { status: "Couldn't read that edit.", remaining: null, ok: false }
+    if (!parsed) {
+      const reason = sent.truncated
+        ? "That edit was too large for one reply. Ask for one or two slides at a time."
+        : "Couldn't read that edit."
+      return {
+        status:
+          appliedTotal > 0
+            ? `Applied ${appliedTotal} edit${appliedTotal === 1 ? "" : "s"}, then stopped: ${reason}`
+            : reason,
+        remaining: null,
+        ok: appliedTotal > 0,
+      }
+    }
+    const searches = searchRequests(parsed.ops)
     const views = viewRequests(parsed.ops)
-    if (views.length === 0 || viewsLeft <= 0) {
+    if (searches.length === 0 && views.length === 0) {
       final = parsed
       break
     }
-    viewsLeft -= 1
-    onStatus?.("Looking closer…")
-    const parts = await buildViewParts(views)
+    if (lookRounds <= 0) {
+      // Out of look rounds: treat it as final and apply its edits.
+      final = parsed
+      break
+    }
+    lookRounds -= 1
+    // Apply this round's edits before showing the model the result. Otherwise
+    // a reply that both edits and searches would lose its edits, and a view
+    // would show a design that ignores them.
+    const ran = await applyOps(parsed.ops)
+    appliedTotal += ran.applied
+    issues.push(...ran.errors)
+    const parts: unknown[] = []
+    if (ran.applied > 0) {
+      parts.push({
+        type: "text",
+        text: `Applied ${ran.applied} edit${ran.applied === 1 ? "" : "s"} from your last reply. Do not repeat them.`,
+      })
+    }
+    if (ran.errors.length > 0) {
+      parts.push({
+        type: "text",
+        text: `Some operations were skipped: ${ran.errors
+          .slice(0, 3)
+          .map((issue) => issue.message)
+          .join("; ")}`,
+      })
+    }
+    if (searches.length > 0) {
+      onStatus?.("Searching Pixabay…")
+      parts.push(...(await buildSearchParts(searches)))
+    }
+    if (views.length > 0) {
+      onStatus?.("Looking closer…")
+      parts.push(...(await buildViewParts(views)))
+    }
     messages = [
       ...messages,
       { role: "assistant", content: sent.content },
@@ -212,10 +343,29 @@ export async function sendAiEdit(
     ]
   }
 
-  const result = await applyOps(final.ops)
-  pushAiTurn("user", message)
-  pushAiTurn("assistant", JSON.stringify(final))
-  const say = clip(final.say || (result.applied > 0 ? "Edited." : "No changes."))
-  const skipped = result.errors.length > 0 ? ` ${result.errors.length} skipped.` : ""
-  return { status: `${say}${skipped}`, remaining: null, ok: true }
+  if (final) {
+    const result = await applyOps(final.ops)
+    appliedTotal += result.applied
+    issues.push(...result.errors)
+  }
+  const first = issues[0]?.message
+  // Never report success for an edit that did not land.
+  if (appliedTotal === 0 && issues.length > 0) {
+    return {
+      status: `Couldn't apply that: ${clip(first ?? "unknown error", 200)}`,
+      remaining: null,
+      ok: false,
+    }
+  }
+  if (final) {
+    pushAiTurn("user", message)
+    pushAiTurn("assistant", JSON.stringify(final))
+  }
+  const say = clip(final?.say || (appliedTotal > 0 ? "Edited." : "No changes."))
+  const skipped =
+    issues.length > 0
+      ? ` ${issues.length} skipped${first ? `: ${clip(first, 140)}` : "."}`
+      : ""
+  const prefix = issues.length > 0 ? `Partially applied · ${say}` : say
+  return { status: `${prefix}${skipped}`, remaining: null, ok: true }
 }

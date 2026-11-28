@@ -5,7 +5,7 @@ import { clientIp, isQuotaDeny, takeFreeSlot } from './quota.js'
 export const FREE_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const MAX_BODY_BYTES = 6_000_000
-const MAX_MESSAGES = 12
+const MAX_MESSAGES = 20
 const PROVIDER_TIMEOUT_MS = 45_000
 
 interface ChatTextPart {
@@ -74,7 +74,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
 
 const DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/
 const MAX_IMAGE_PART_CHARS = 3_000_000
-const MAX_PARTS = 4
+const MAX_PARTS = 24
 
 function parseContent(value: unknown, role: ChatMessage['role']): ChatContent | null {
   if (typeof value === 'string') {
@@ -176,14 +176,20 @@ async function assertPublicHttps(target: string): Promise<URL> {
   return url
 }
 
-async function postProvider(url: string, key: string, body: string, referer: boolean): Promise<Response> {
+async function postProvider(
+  url: string,
+  key: string,
+  body: string,
+  referer: boolean,
+  timeoutMs = PROVIDER_TIMEOUT_MS,
+): Promise<Response> {
   let current = url
   for (let hop = 0; hop < 3; hop++) {
     await assertPublicHttps(current)
     const response = await fetch(current, {
       method: 'POST',
       redirect: 'manual',
-      signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
@@ -224,6 +230,12 @@ function assistantText(payload: unknown): string | null {
     return text.trim() ? text : null
   }
   return null
+}
+
+function finishReason(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null
+  const choice = (payload as { choices?: Array<{ finish_reason?: unknown }> }).choices?.[0]
+  return typeof choice?.finish_reason === 'string' ? choice.finish_reason : null
 }
 
 export async function handleAiChat(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -326,6 +338,7 @@ export async function handleAiChat(req: IncomingMessage, res: ServerResponse): P
   })
 
   try {
+    const started = Date.now()
     const upstream = await postProvider(endpoint, key, upstreamBody, referer)
     if (!upstream.ok) {
       console.error('[ai] provider status', upstream.status)
@@ -333,13 +346,44 @@ export async function handleAiChat(req: IncomingMessage, res: ServerResponse): P
       sendJson(res, 502, { error: providerError(upstream.status) })
       return
     }
-    const completion = assistantText(await upstream.json())
+    const payload = (await upstream.json()) as unknown
+    const completion = assistantText(payload)
     if (!completion) {
+      // Some reasoning models return no content when forced into JSON mode.
+      // Retry once without the response format, but only if the first attempt
+      // was quick enough to leave room inside the function's time budget.
+      const retry =
+        Date.now() - started < 20_000
+          ? await postProvider(
+              endpoint,
+              key,
+              JSON.stringify({ model, messages, temperature: 0.2, max_tokens: 8000 }),
+              referer,
+              30_000,
+            )
+          : null
+      const retried = retry?.ok ? assistantText(await retry.json()) : null
+      if (retried) {
+        sendJson(res, 200, { content: retried })
+        return
+      }
+      const truncated =
+        !!payload &&
+        typeof payload === 'object' &&
+        (payload as { choices?: Array<{ finish_reason?: unknown }> }).choices?.[0]?.finish_reason ===
+          'length'
       if (release) await release()
-      sendJson(res, 502, { error: 'The model returned an empty response.' })
+      sendJson(res, 502, {
+        error: truncated
+          ? 'That edit was too large for one reply. Ask for one or two slides at a time.'
+          : 'The model returned an empty response. Try a shorter request.',
+      })
       return
     }
-    sendJson(res, 200, { content: completion })
+    sendJson(res, 200, {
+      content: completion,
+      ...(finishReason(payload) === 'length' ? { truncated: true } : {}),
+    })
   } catch (err) {
     const blocked = err instanceof Error && err.message === 'private'
     console.error('[ai] provider request failed', blocked ? 'blocked-url' : 'unreachable')

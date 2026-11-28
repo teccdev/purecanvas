@@ -19,7 +19,7 @@ On the open editor page, an agent can read and edit the design with plain JSON
 from the page's own JavaScript (not an isolated sandbox):
 
 ```js
-const scene = window.purecanvas.getScene() // { elements, artboard, camera }
+const scene = window.purecanvas.getScene() // { elements, artboard, slides?, camera }
 await window.purecanvas.apply([
   { op: "add", type: "shape", shape: "rect", x: 0, y: 0, width: 240, height: 140, fill: "#818cf8" },
 ])
@@ -28,9 +28,12 @@ await window.purecanvas.apply([
 `apply` takes an operations array, `{ say, ops }`, or one operation object.
 It works even when the Edit with AI chat is turned off. Elements carry a `layer`
 index (0 = bottom); set it in an update patch or on an add to prevent unwanted
-overlap. In the in-app chat, a rendered picture of the design is attached to
-each message on models with vision, and a `{"op":"view"}` operation asks for a
-detailed view of one placed image. Do not write the project's IndexedDB
+overlap. In slides mode the scene also lists each slide's frame, and add/image
+operations accept `slide` to place content relative to that slide. In the
+in-app chat, a picture of every slide is attached to each message on models
+with vision, a `{"op":"view"}` operation asks for a detailed view of one placed
+image, and a `{"op":"search"}` operation searches Pixabay and returns real image
+URLs. Do not write the project's IndexedDB
 records directly: the app does not observe external writes and autosave can
 overwrite them. Field lists and examples:
 [agents.txt](https://www.purecanvas.app/agents.txt).

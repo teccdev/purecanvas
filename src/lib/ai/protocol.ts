@@ -1,4 +1,4 @@
-import { normalizeArtboard } from "@/lib/artboard"
+import { MAX_SLIDES, normalizeArtboard, slideFrame, slideTotal } from "@/lib/artboard"
 import { createImageElement } from "@/lib/assets"
 import { boundsOfPoints } from "@/lib/geometry"
 import { dissolveSingletonGroups, remapGroupIds } from "@/lib/groups"
@@ -23,7 +23,7 @@ import type {
   StrokePoint,
 } from "@/lib/types"
 
-export const MAX_OPS = 40
+export const MAX_OPS = 60
 const STROKE_SAMPLE_AT = 24
 const SCENE_LIMIT = 100_000
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -67,10 +67,20 @@ const ARTBOARD_FIELDS = new Set([
   "slideAxis",
 ])
 
+export interface SlideInfo {
+  index: number
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface Scene {
   /** Painting order: `layer` 0 is the bottom element. */
-  elements: Array<Element & { layer: number }>
+  elements: Array<Element & { layer: number; slide?: number | null }>
   artboard: Artboard
+  /** World-space frames, present only when the artboard is in slides mode. */
+  slides?: SlideInfo[]
   camera: Camera
 }
 
@@ -93,8 +103,8 @@ At most ${MAX_OPS} operations. Do not invent fields. Locked elements cannot be e
 Coordinates are world units. Later elements paint on top. Ids are strings you may omit on create.
 
 Operations:
-- {"op":"update","id":"...","patch":{}} — patch stored fields of that element. Include layer to reorder it.
-- {"op":"add","type":"text|shape|line|icon|stroke", ...fields} — omitted style fields use the current tool defaults. layer / width / height / x / y are accepted.
+- {"op":"update","id":"...","patch":{}} — patch stored fields of that element. Include layer to reorder it, or slide to move it to another slide.
+- {"op":"add","type":"text|shape|line|icon|stroke", ...fields} — omitted style fields use the current tool defaults. layer / slide / width / height / x / y are accepted.
 - {"op":"remove","ids":["..."]}
 - {"op":"duplicate","ids":["..."]}
 - {"op":"reorder","ids":["..."],"dir":"up|down|top|bottom"}
@@ -103,9 +113,17 @@ Operations:
 - {"op":"artboard","patch":{"width":1920,"height":1080,"background":"#ffffff","slides":false,"slideCount":1,"slideAxis":"horizontal"}}
 - {"op":"svg","markup":"<svg viewBox=\\"0 0 100 100\\">...</svg>","x":0,"y":0,"width":240,"height":180}
 - {"op":"image","href":"https://... or data:image/...","x":0,"y":0,"width":320,"height":180}
-- {"op":"view","target":"canvas"} or {"op":"view","target":"image","id":"..."} — ask to see a rendered picture of the whole design or of one image element in detail. Use the element id of the image (not its assetId). A rendered picture of the design is already attached to every user message when the model can see images, so request a view mainly for a specific image element or after a large change. At most two views per message.
+- {"op":"search","q":"mountains at sunset","type":"photo|illustration|vector","count":6} — in the in-app chat, searches Pixabay stock images and returns real image URLs in the next turn. Other operations in the same reply are applied before the results return. Then add a photo with the image operation using that exact URL. Never invent stock image URLs.
+- {"op":"view","target":"canvas"} or {"op":"view","target":"image","id":"..."} — ask to see a rendered picture of the whole design or of one image element in detail. Use the element id of the image (not its assetId). Rendered pictures are already attached to every user message when the model can see images, so request a view mainly for a specific image element or after a large change. A view is rendered after the other operations in the same reply are applied, so it shows your changes. At most two views per message.
 
-Layers: each element in the scene has a layer index. 0 is the bottom, the highest index paints on top. Use layer in an update patch or an add operation to control overlap (for example, put a background at layer 0).
+Layers: each element in the scene has a layer index. 0 is the bottom, the highest index paints on top. Use layer in an update patch, or on an add, image, or svg operation, to control overlap (for example, put a background at layer 0).
+
+Slides: when the artboard has slides enabled, the scene includes a slides array with the world-space frame of every slide, and each element has a slide index (or null when it sits outside every slide). Slides flow left to right (or top to bottom) with a 64px gap, so each slide is a separate area of the world. To build a deck:
+- turn slides on and set the count in the same patch if needed: {"op":"artboard","patch":{"slides":true,"slideCount":5}}
+- on an add, image, or svg operation give slide: 0 for the first slide, 1 for the second, and so on. x and y are then measured from that slide's top-left corner, not the world origin. With no x or y, the element is centered in that slide.
+- on an update patch, slide moves the element to that slide while keeping its relative position.
+- keep all of a slide's content inside that slide's width and height.
+For a large deck, finish each slide completely before starting the next. If the operation limit would be exceeded, stop and name the slides that are still empty in say.
 
 Element fields:
 - common: x, y, width, height, rotation, opacity (0-1), name, hidden, locked, shadow {color, blur, offsetX, offsetY, opacity}, groupName
@@ -117,7 +135,7 @@ Element fields:
 - svg: markup, viewBox. Scripts, foreignObject, event handlers, and remote URLs are removed.
 - image: radius, stroke, strokeWidth. Pixels stay in the browser; use the image operation to add one. Do not invent assetId.
 
-x and y are the top-left of the box, except a line's position comes from its endpoints. Say is one short sentence. If nothing should change, return an empty ops array.`
+x and y are the top-left of the box, except a line's position comes from its endpoints. Say is one short sentence. Do every part of the request; do not silently drop slides, text, or images. If a part cannot be done, say so in say. If nothing should change, return an empty ops array.`
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
@@ -591,20 +609,79 @@ function applyPatch(el: Element, patch: Record<string, unknown>): string | null 
   return null
 }
 
-function applyUpdate(elements: Element[], id: unknown, patch: Record<string, unknown>): string | "noop" {
+function elementCenter(el: Element): { x: number; y: number } {
+  return { x: el.x + el.width / 2, y: el.y + el.height / 2 }
+}
+
+/** Slide containing the element's center, or null when it sits outside all. */
+function slideIndexAt(a: Artboard, el: Element): number | null {
+  if (!a.slides) return null
+  const center = elementCenter(el)
+  const total = slideTotal(a)
+  for (let i = 0; i < total; i++) {
+    const frame = slideFrame(a, i)
+    if (
+      center.x >= frame.x &&
+      center.x <= frame.x + frame.width &&
+      center.y >= frame.y &&
+      center.y <= frame.y + frame.height
+    ) {
+      return i
+    }
+  }
+  return null
+}
+
+/** Move an element to a slide, keeping its position relative to its own slide. */
+function moveToSlide(el: Element, a: Artboard, target: number): Element {
+  const frame = slideFrame(a, target)
+  const from = slideIndexAt(a, el)
+  let rx = 0.5
+  let ry = 0.5
+  if (from != null) {
+    const source = slideFrame(a, from)
+    const center = elementCenter(el)
+    rx = (center.x - source.x) / source.width
+    ry = (center.y - source.y) / source.height
+  }
+  const center = elementCenter(el)
+  return translateElement(
+    el,
+    frame.x + rx * frame.width - center.x,
+    frame.y + ry * frame.height - center.y,
+  )
+}
+
+function slideValue(raw: unknown, a: Artboard): number | null {
+  if (!a.slides) return null
+  const index = num(raw, 0, MAX_SLIDES - 1)
+  if (index == null || index >= slideTotal(a)) return null
+  return Math.floor(index)
+}
+
+function applyUpdate(
+  elements: Element[],
+  artboard: Artboard,
+  id: unknown,
+  patch: Record<string, unknown>,
+): string | "noop" {
   if (typeof id !== "string") return "Update needs an id."
   const index = elements.findIndex((el) => el.id === id)
   if (index < 0) return `No element with id ${id}.`
   const current = elements[index]
   if (current.locked) return "That element is locked."
   if (Object.keys(patch).length === 0) return "Update needs a patch."
-  // `layer` is paint order, not a stored field: it moves the element and is
-  // stripped before the normal patch is applied.
+  // `layer` and `slide` are pseudo-fields: they move the element instead of
+  // being stored, so they are stripped before the normal patch is applied.
   const hasLayer = "layer" in patch
   const layerValue = hasLayer ? num(patch.layer, 0, 100_000) : null
   if (hasLayer && layerValue == null) return "Invalid layer."
+  const hasSlide = "slide" in patch
+  const targetSlide = hasSlide ? slideValue(patch.slide, artboard) : null
+  if (hasSlide && targetSlide == null) return "Invalid slide."
   const stored = { ...patch }
   delete stored.layer
+  delete stored.slide
   const before = JSON.stringify(current)
   let next = structuredClone(current)
   const strokeOrigin = next.type === "stroke" ? { x: next.x, y: next.y } : null
@@ -624,6 +701,7 @@ function applyUpdate(elements: Element[], id: unknown, patch: Record<string, unk
     }
   }
   if (next.type === "text") ensureFontLoaded(next.fontFamily, [next.fontWeight])
+  if (targetSlide != null) next = moveToSlide(next, artboard, targetSlide)
   const target = layerValue == null ? index : Math.min(Math.floor(layerValue), elements.length - 1)
   if (JSON.stringify(next) === before && target === index) return "noop"
   elements[index] = next
@@ -672,9 +750,21 @@ function summarize(el: Element): Element {
 
 export function getScene(): Scene {
   const doc = useDoc.getState()
+  const a = doc.artboard
+  const slides = a.slides
+    ? Array.from({ length: slideTotal(a) }, (_, index) => {
+        const frame = slideFrame(a, index)
+        return { index, x: frame.x, y: frame.y, width: frame.width, height: frame.height }
+      })
+    : undefined
   return {
-    elements: doc.elements.map((el, layer) => ({ ...summarize(structuredClone(el)), layer })),
-    artboard: structuredClone(doc.artboard),
+    elements: doc.elements.map((el, layer) => ({
+      ...summarize(structuredClone(el)),
+      layer,
+      ...(a.slides ? { slide: slideIndexAt(a, el) } : {}),
+    })),
+    artboard: structuredClone(a),
+    ...(slides ? { slides } : {}),
     camera: { ...doc.camera },
   }
 }
@@ -733,7 +823,12 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
       createdIds: [],
     }
   }
-  if (list.length > MAX_OPS) {
+  // `view` and `search` are chat-only requests, so they do not count toward
+  // the edit limit or get applied.
+  const actionable = list.filter(
+    (item) => !(isRecord(item) && (item.op === "view" || item.op === "search")),
+  ).length
+  if (actionable > MAX_OPS) {
     return {
       ok: false,
       applied: 0,
@@ -754,7 +849,7 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
       try {
         images.set(index, await fetchImageBlob(href))
       } catch {
-        images.set(index, "Couldn't fetch that image.")
+        images.set(index, "Couldn't fetch that image. Use a direct image URL from a search result.")
       }
     }),
   )
@@ -780,18 +875,24 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
       fail(index, "Each operation needs an op name.")
       continue
     }
-    // `view` is handled by the in-app chat loop, never by applyOps.
-    if (raw.op === "view") continue
+    // `view` and `search` are handled by the in-app chat loop, never here.
+    if (raw.op === "view" || raw.op === "search") continue
     if (raw.op === "update") {
       const patch = isRecord(raw.patch) ? raw.patch : omit(raw, ["op", "id"])
-      const result = applyUpdate(elements, raw.id, patch)
+      const result = applyUpdate(elements, artboard, raw.id, patch)
       if (result === "noop") continue
       if (result !== "ok") fail(index, result)
       else changed()
       continue
     }
     if (raw.op === "add") {
-      const source = isRecord(raw.element) ? raw.element : omit(raw, ["op", "layer"])
+      const hasSlide = "slide" in raw
+      const targetSlide = hasSlide ? slideValue(raw.slide, artboard) : null
+      if (hasSlide && targetSlide == null) {
+        fail(index, "Invalid slide.")
+        continue
+      }
+      const source = isRecord(raw.element) ? raw.element : omit(raw, ["op", "layer", "slide"])
       const built = buildElement(source, elements)
       if (typeof built === "string") {
         fail(index, built)
@@ -803,10 +904,18 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
         fail(index, "Invalid layer.")
         continue
       }
-      if (layerValue == null) elements.push(built)
-      else elements.splice(Math.min(Math.floor(layerValue), elements.length), 0, built)
-      createdIds.push(built.id)
-      selection = [...(selection ?? []), built.id]
+      let placed = built
+      if (targetSlide != null) {
+        const frame = slideFrame(artboard, targetSlide)
+        placed =
+          "x" in source || "y" in source
+            ? translateElement(built, frame.x, frame.y)
+            : moveToSlide(built, artboard, targetSlide)
+      }
+      if (layerValue == null) elements.push(placed)
+      else elements.splice(Math.min(Math.floor(layerValue), elements.length), 0, placed)
+      createdIds.push(placed.id)
+      selection = [...(selection ?? []), placed.id]
       changed()
       continue
     }
@@ -941,7 +1050,7 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
       continue
     }
     if (raw.op === "svg") {
-      const allowed = new Set(["op", "markup", "x", "y", "width", "height", "id", "name", "opacity", "rotation"])
+      const allowed = new Set(["op", "markup", "x", "y", "width", "height", "id", "name", "opacity", "rotation", "slide", "layer"])
       const unknown = Object.keys(raw).find((key) => !allowed.has(key))
       if (unknown) {
         fail(index, `Unknown field "${unknown}".`)
@@ -963,23 +1072,45 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
       }
       const width = raw.width == null ? 240 : num(raw.width, 1, 20000)
       const height = raw.height == null ? 180 : num(raw.height, 1, 20000)
-      const center = viewCenter()
-      const x = raw.x == null ? center.x - (width ?? 240) / 2 : num(raw.x, -1e6, 1e6)
-      const y = raw.y == null ? center.y - (height ?? 180) / 2 : num(raw.y, -1e6, 1e6)
+      const offsetX = raw.x == null ? null : num(raw.x, -1e6, 1e6)
+      const offsetY = raw.y == null ? null : num(raw.y, -1e6, 1e6)
       const opacity = raw.opacity == null ? 1 : num(raw.opacity, 0, 1)
       const rotation = raw.rotation == null ? 0 : num(raw.rotation, -3600, 3600)
-      if (width == null || height == null || x == null || y == null || opacity == null || rotation == null) {
+      if (
+        width == null ||
+        height == null ||
+        (raw.x != null && offsetX == null) ||
+        (raw.y != null && offsetY == null) ||
+        opacity == null ||
+        rotation == null
+      ) {
         fail(index, "Invalid SVG box.")
         continue
       }
+      const hasSlide = "slide" in raw
+      const targetSlide = hasSlide ? slideValue(raw.slide, artboard) : null
+      if (hasSlide && targetSlide == null) {
+        fail(index, "Invalid slide.")
+        continue
+      }
+      const hasLayer = "layer" in raw
+      const layerValue = hasLayer ? num(raw.layer, 0, 100_000) : null
+      if (hasLayer && layerValue == null) {
+        fail(index, "Invalid layer.")
+        continue
+      }
+      const center = viewCenter()
+      const frame = targetSlide == null ? null : slideFrame(artboard, targetSlide)
+      const x = frame ? frame.x + (offsetX ?? (frame.width - width) / 2) : (offsetX ?? center.x - width / 2)
+      const y = frame ? frame.y + (offsetY ?? (frame.height - height) / 2) : (offsetY ?? center.y - height / 2)
       const name = raw.name == null ? undefined : textValue(raw.name, 80)
       if (raw.name != null && !name) {
         fail(index, "Invalid name.")
         continue
       }
-      elements.push({
+      const element = {
         id,
-        type: "svg",
+        type: "svg" as const,
         markup: clean.markup,
         viewBox: clean.viewBox,
         x,
@@ -990,14 +1121,16 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
         opacity,
         name: name || undefined,
         shadow: useUI.getState().defaults.shadow ?? null,
-      })
+      }
+      if (layerValue == null) elements.push(element)
+      else elements.splice(Math.min(Math.floor(layerValue), elements.length), 0, element)
       createdIds.push(id)
       selection = [...(selection ?? []), id]
       changed()
       continue
     }
     if (raw.op === "image") {
-      const allowed = new Set(["op", "href", "x", "y", "width", "height", "id", "name"])
+      const allowed = new Set(["op", "href", "x", "y", "width", "height", "id", "name", "slide", "layer"])
       const unknown = Object.keys(raw).find((key) => !allowed.has(key))
       if (unknown) {
         fail(index, `Unknown field "${unknown}".`)
@@ -1009,7 +1142,7 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
         continue
       }
       if (!loaded) {
-        fail(index, "Couldn't fetch that image.")
+        fail(index, "Couldn't fetch that image. Use a direct image URL from a search result.")
         continue
       }
       const id = freshId(raw.id, elements)
@@ -1022,12 +1155,24 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
         fail(index, "No project is open.")
         continue
       }
-      const x = raw.x == null ? null : num(raw.x, -1e6, 1e6)
-      const y = raw.y == null ? null : num(raw.y, -1e6, 1e6)
+      const offsetX = raw.x == null ? null : num(raw.x, -1e6, 1e6)
+      const offsetY = raw.y == null ? null : num(raw.y, -1e6, 1e6)
       const width = raw.width == null ? null : num(raw.width, 1, 20000)
       const height = raw.height == null ? null : num(raw.height, 1, 20000)
-      if ((raw.x != null && x == null) || (raw.y != null && y == null) || (raw.width != null && width == null) || (raw.height != null && height == null)) {
+      if ((raw.x != null && offsetX == null) || (raw.y != null && offsetY == null) || (raw.width != null && width == null) || (raw.height != null && height == null)) {
         fail(index, "Invalid image box.")
+        continue
+      }
+      const hasSlide = "slide" in raw
+      const targetSlide = hasSlide ? slideValue(raw.slide, artboard) : null
+      if (hasSlide && targetSlide == null) {
+        fail(index, "Invalid slide.")
+        continue
+      }
+      const hasLayer = "layer" in raw
+      const layerValue = hasLayer ? num(raw.layer, 0, 100_000) : null
+      if (hasLayer && layerValue == null) {
+        fail(index, "Invalid layer.")
         continue
       }
       const name = raw.name == null ? "image" : textValue(raw.name, 80)
@@ -1037,22 +1182,24 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
       }
       try {
         const center = viewCenter()
+        const frame = targetSlide == null ? null : slideFrame(artboard, targetSlide)
+        const x = frame ? frame.x + (offsetX ?? (frame.width - (width ?? 0)) / 2) : offsetX
+        const y = frame ? frame.y + (offsetY ?? (frame.height - (height ?? 0)) / 2) : offsetY
         const image = await createImageElement(projectId, loaded, {
           x: (x ?? center.x) + (width ?? 0) / 2,
           y: (y ?? center.y) + (height ?? 0) / 2,
         }, name)
         image.id = id
-        if (x != null) image.x = x
-        if (y != null) image.y = y
         if (width != null) image.width = width
         if (height != null) image.height = height
-        if (x == null) image.x = center.x - image.width / 2
-        if (y == null) image.y = center.y - image.height / 2
+        image.x = x ?? center.x - image.width / 2
+        image.y = y ?? center.y - image.height / 2
         const defaults = useUI.getState().defaults
         image.stroke = defaults.imageStroke
         image.strokeWidth = defaults.imageStrokeWidth
         image.shadow = defaults.shadow ?? null
-        elements.push(image)
+        if (layerValue == null) elements.push(image)
+        else elements.splice(Math.min(Math.floor(layerValue), elements.length), 0, image)
         createdIds.push(image.id)
         selection = [...(selection ?? []), image.id]
         changed()

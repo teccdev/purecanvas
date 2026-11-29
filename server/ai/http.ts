@@ -7,6 +7,97 @@ const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const MAX_BODY_BYTES = 6_000_000
 const MAX_MESSAGES = 20
 const PROVIDER_TIMEOUT_MS = 45_000
+/** DeepSeek allows a very large completion; own-key providers vary. */
+const FREE_MAX_TOKENS = 32_000
+const BYOK_MAX_TOKENS = 16_000
+const FALLBACK_MAX_TOKENS = 8_000
+
+interface StreamEvent {
+  type: 'delta' | 'done' | 'error'
+  text?: string
+  truncated?: boolean
+  error?: string
+}
+
+function openEventStream(res: ServerResponse): void {
+  res.statusCode = 200
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-cache, no-transform')
+  res.setHeader('Connection', 'keep-alive')
+  res.setHeader('X-Accel-Buffering', 'no')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.flushHeaders()
+}
+
+function writeEvent(res: ServerResponse, event: StreamEvent): void {
+  if (res.destroyed || res.writableEnded) return
+  res.write(`data: ${JSON.stringify(event)}\n\n`)
+}
+
+function streamLine(line: string, emit: (text: string) => void): { delta: string; truncated: boolean } {
+  let text = ''
+  let truncated = false
+  if (!line.startsWith('data:')) return { delta: text, truncated }
+  const data = line.slice(5).trim()
+  if (!data || data === '[DONE]') return { delta: text, truncated }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(data) as unknown
+  } catch {
+    return { delta: text, truncated }
+  }
+  const record = parsed as {
+    choices?: Array<{ delta?: { content?: unknown }; finish_reason?: unknown }>
+    error?: { message?: unknown }
+  }
+  if (record.error) {
+    throw new Error(typeof record.error.message === 'string' ? record.error.message : 'provider error')
+  }
+  const choice = record.choices?.[0]
+  if (choice?.finish_reason === 'length') truncated = true
+  const delta = choice?.delta?.content
+  if (typeof delta === 'string' && delta) {
+    text += delta
+    emit(delta)
+  }
+  return { delta: text, truncated }
+}
+
+async function pumpProviderStream(
+  upstream: Response,
+  emit: (text: string) => void,
+): Promise<{ text: string; truncated: boolean }> {
+  if (!upstream.body) return { text: '', truncated: false }
+  const reader = upstream.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let text = ''
+  let truncated = false
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let at: number
+      while ((at = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, at).replace(/\r$/, '')
+        buffer = buffer.slice(at + 1)
+        const result = streamLine(line, emit)
+        text += result.delta
+        truncated = truncated || result.truncated
+      }
+    }
+    const tail = buffer.trim()
+    if (tail) {
+      const result = streamLine(tail, emit)
+      text += result.delta
+      truncated = truncated || result.truncated
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return { text, truncated }
+}
 
 interface ChatTextPart {
   type: 'text'
@@ -78,7 +169,9 @@ const MAX_PARTS = 24
 
 function parseContent(value: unknown, role: ChatMessage['role']): ChatContent | null {
   if (typeof value === 'string') {
-    const max = role === 'system' ? 120_000 : 8_000
+    // A large streamed reply is echoed back on a search/view round, so the
+    // assistant needs room beyond the 8k a short user message needs.
+    const max = role === 'user' ? 16_000 : 120_000
     return value.length > max ? null : value
   }
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PARTS) return null
@@ -329,28 +422,34 @@ export async function handleAiChat(req: IncomingMessage, res: ServerResponse): P
     referer = false
   }
 
+  const wantsStream = body.stream === true
   // The model's 1M-token context is input, not output. A full deck needs room
   // for every operation, so give the free model a large output budget. Own-key
   // providers often allow less, so start lower and fall back on a 400.
-  const preferredMax = mode === 'free' ? 32_000 : 16_000
-  const FALLBACK_MAX = 8_000
-  const bodyFor = (tokens: number, jsonMode = true): string =>
+  const preferredMax = mode === 'free' ? FREE_MAX_TOKENS : BYOK_MAX_TOKENS
+  const bodyFor = (tokens: number, jsonMode = true, stream = false): string =>
     JSON.stringify({
       model,
       messages,
       temperature: 0.2,
       max_tokens: tokens,
       ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      ...(stream ? { stream: true } : {}),
     })
 
   try {
     const started = Date.now()
     let maxTokens = preferredMax
-    let upstream = await postProvider(endpoint, key, bodyFor(maxTokens), referer)
-    if (upstream.status === 400 && maxTokens > FALLBACK_MAX) {
+    let upstream = await postProvider(endpoint, key, bodyFor(maxTokens, true, wantsStream), referer)
+    if (upstream.status === 400 && maxTokens > FALLBACK_MAX_TOKENS) {
       // Some providers reject a max_tokens above their own limit.
-      maxTokens = FALLBACK_MAX
-      upstream = await postProvider(endpoint, key, bodyFor(maxTokens), referer)
+      maxTokens = FALLBACK_MAX_TOKENS
+      upstream = await postProvider(endpoint, key, bodyFor(maxTokens, true, wantsStream), referer)
+    }
+    if (wantsStream && !upstream.ok) {
+      // Some providers reject streaming. Retry buffered; the reply is then
+      // sent to the client as a single delta.
+      upstream = await postProvider(endpoint, key, bodyFor(maxTokens, true, false), referer)
     }
     if (!upstream.ok) {
       console.error('[ai] provider status', upstream.status)
@@ -358,48 +457,106 @@ export async function handleAiChat(req: IncomingMessage, res: ServerResponse): P
       sendJson(res, 502, { error: providerError(upstream.status) })
       return
     }
-    const payload = (await upstream.json()) as unknown
-    const completion = assistantText(payload)
-    if (!completion) {
-      // Some reasoning models return no content when forced into JSON mode.
-      // Retry once without the response format, but only if the first attempt
-      // was quick enough to leave room inside the function's time budget.
-      const retry =
-        Date.now() - started < 20_000
-          ? await postProvider(
-              endpoint,
-              key,
-              bodyFor(maxTokens, false),
-              referer,
-              30_000,
-            )
-          : null
-      const retried = retry?.ok ? assistantText(await retry.json()) : null
-      if (retried) {
-        sendJson(res, 200, { content: retried })
+
+    const retryWithPlainJson = async (): Promise<string | null> => {
+      if (Date.now() - started >= 20_000) return null
+      const retry = await postProvider(
+        endpoint,
+        key,
+        bodyFor(maxTokens, false, false),
+        referer,
+        30_000,
+      )
+      return retry.ok ? assistantText(await retry.json()) : null
+    }
+
+    if (!wantsStream) {
+      const payload = (await upstream.json()) as unknown
+      const completion = assistantText(payload) ?? (await retryWithPlainJson())
+      if (!completion) {
+        if (release) await release()
+        sendJson(res, 502, {
+          error:
+            finishReason(payload) === 'length'
+              ? 'That edit was too large for one reply. Ask for one or two slides at a time.'
+              : 'The model returned an empty response. Try a shorter request.',
+        })
         return
       }
-      const truncated =
-        !!payload &&
-        typeof payload === 'object' &&
-        (payload as { choices?: Array<{ finish_reason?: unknown }> }).choices?.[0]?.finish_reason ===
-          'length'
-      if (release) await release()
-      sendJson(res, 502, {
-        error: truncated
-          ? 'That edit was too large for one reply. Ask for one or two slides at a time.'
-          : 'The model returned an empty response. Try a shorter request.',
+      sendJson(res, 200, {
+        content: completion,
+        ...(finishReason(payload) === 'length' ? { truncated: true } : {}),
       })
       return
     }
-    sendJson(res, 200, {
-      content: completion,
-      ...(finishReason(payload) === 'length' ? { truncated: true } : {}),
-    })
+
+    const isSse = (upstream.headers.get('content-type') ?? '').includes('text/event-stream')
+    let text = ''
+    let truncated = false
+    let opened = false
+    const emit = (delta: string): void => {
+      if (!delta) return
+      if (!opened) {
+        openEventStream(res)
+        opened = true
+      }
+      writeEvent(res, { type: 'delta', text: delta })
+    }
+
+    try {
+      if (isSse) {
+        const result = await pumpProviderStream(upstream, emit)
+        text = result.text
+        truncated = result.truncated
+      } else {
+        const payload = (await upstream.json()) as unknown
+        const completion = assistantText(payload)
+        if (completion) {
+          text = completion
+          truncated = finishReason(payload) === 'length'
+          emit(completion)
+        }
+      }
+    } catch (streamErr) {
+      console.error('[ai] stream failed', streamErr instanceof Error ? streamErr.message : 'unknown')
+      if (opened) {
+        if (release) await release()
+        writeEvent(res, { type: 'error', error: 'The model provider stopped while replying.' })
+        res.end()
+        return
+      }
+      throw streamErr
+    }
+
+    if (!text) {
+      const completion = await retryWithPlainJson()
+      if (!completion) {
+        if (release) await release()
+        sendJson(res, 502, {
+          error: truncated
+            ? 'That edit was too large for one reply. Ask for one or two slides at a time.'
+            : 'The model returned an empty response. Try a shorter request.',
+        })
+        return
+      }
+      text = completion
+      emit(completion)
+    }
+
+    writeEvent(res, { type: 'done', truncated })
+    res.end()
   } catch (err) {
     const blocked = err instanceof Error && err.message === 'private'
     console.error('[ai] provider request failed', blocked ? 'blocked-url' : 'unreachable')
     if (release) await release()
+    if (res.headersSent) {
+      writeEvent(res, {
+        type: 'error',
+        error: blocked ? 'That provider URL is not allowed.' : 'The model provider could not be reached.',
+      })
+      res.end()
+      return
+    }
     sendJson(res, blocked ? 400 : 502, {
       error: blocked ? 'That provider URL is not allowed.' : 'The model provider could not be reached.',
     })

@@ -57,7 +57,9 @@ import {
 import { MAX_SLIDES, slideFrames } from "@/lib/artboard"
 import { createImageElement } from "@/lib/assets"
 import { fetchImageBlob, readDragPayload } from "@/lib/pixabay"
-import { ElementView } from "./ElementView"
+import { MousePointer2 } from "lucide-react"
+import { ElementView, type AgentElementAnim } from "./ElementView"
+import { useAgent } from "@/store/useAgent"
 import { SelectionOverlay } from "./SelectionOverlay"
 import { SlideChip } from "./SlideChip"
 import { DotGridBackground } from "./DotGridBackground"
@@ -140,6 +142,12 @@ export function Canvas() {
   const presenting = useUI((s) => s.presenting)
   const zoomRequest = useUI((s) => s.zoomRequest)
   const gridEnabled = useUI((s) => s.gridEnabled)
+  const agentCursor = useAgent((s) => s.cursor)
+  const agentVisible = useAgent((s) => s.visible)
+  const agentTap = useAgent((s) => s.tap)
+  const agentEntering = useAgent((s) => s.entering)
+  const agentExiting = useAgent((s) => s.exiting)
+  const agentMotions = useAgent((s) => s.motions)
 
   const [draft, setDraft] = useState<Element | null>(null)
   const [marquee, setMarquee] = useState<{ start: Point; end: Point } | null>(null)
@@ -987,6 +995,17 @@ export function Canvas() {
     }
   }, [snapIndicator, camera])
 
+  const agentCursorScreen = useMemo(
+    () => (agentCursor ? worldToScreen(agentCursor, camera) : null),
+    [agentCursor, camera]
+  )
+  // Selection handles sit at the final geometry; hide them while an element is
+  // gliding or fading so the animation reads cleanly.
+  const agentAnimating =
+    Object.keys(agentMotions).length > 0 ||
+    Object.keys(agentEntering).length > 0 ||
+    Object.keys(agentExiting).length > 0
+
   const cursor = spaceDown
     ? "grab"
     : tool === "select"
@@ -1032,14 +1051,25 @@ export function Canvas() {
               />
             ))}
           <g ref={setSceneRoot}>
-            {elements.map((el) => (
-              <ElementView
-                key={el.id}
-                el={el}
-                editing={el.id === editingTextId}
-                cropping={el.id === croppingId}
-              />
-            ))}
+            {elements.map((el) => {
+              const motion = agentMotions[el.id]
+              const agentAnim: AgentElementAnim | undefined = agentExiting[el.id]
+                ? { kind: "exit" }
+                : motion
+                  ? { kind: "motion", from: motion.from, to: motion.to, run: motion.run }
+                  : agentEntering[el.id]
+                    ? { kind: "enter" }
+                    : undefined
+              return (
+                <ElementView
+                  key={el.id}
+                  el={el}
+                  editing={el.id === editingTextId}
+                  cropping={el.id === croppingId}
+                  agentAnim={agentAnim}
+                />
+              )
+            })}
             {draft && <ElementView el={draft} />}
           </g>
         </g>
@@ -1071,7 +1101,7 @@ export function Canvas() {
             ))}
           </g>
         )}
-        <SelectionOverlay />
+        {!agentAnimating && <SelectionOverlay />}
         {snapScreen && (
           <g pointerEvents="none">
             {snapScreen.point && (
@@ -1154,6 +1184,30 @@ export function Canvas() {
               }}
             />
           ))}
+        </div>
+      )}
+      {agentCursorScreen && (
+        <div className="pointer-events-none absolute inset-0 z-30 overflow-hidden" aria-hidden>
+          <div
+            className={cn(
+              "agent-cursor absolute left-0 top-0 will-change-transform",
+              agentVisible ? "opacity-100" : "opacity-0"
+            )}
+            style={{
+              transform: `translate3d(${agentCursorScreen.x}px, ${agentCursorScreen.y}px, 0)`,
+              transition:
+                "transform 420ms cubic-bezier(0.22, 0.9, 0.26, 1), opacity 240ms ease",
+            }}
+          >
+            <span
+              key={agentTap}
+              className="agent-tap absolute -left-4 -top-4 size-8 rounded-full border-2 border-foreground/60"
+            />
+            <MousePointer2
+              className="relative size-6 -translate-x-[4px] -translate-y-[3px] fill-background stroke-foreground drop-shadow-[0_1px_3px_rgba(0,0,0,0.55)]"
+              strokeWidth={1.75}
+            />
+          </div>
         </div>
       )}
       <TextEditor />

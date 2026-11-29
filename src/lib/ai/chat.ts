@@ -1,7 +1,14 @@
-import { applyOps, buildSystemPrompt, type ApplyIssue } from "@/lib/ai/protocol"
-import { aiTranscript, getAiSettings, pushAiTurn, type AiSettings } from "@/lib/ai/settings"
+import { applyOps, buildSystemPrompt, type ApplyIssue, type ApplyResult } from "@/lib/ai/protocol"
+import { createOpStream } from "@/lib/ai/ops-stream"
+import { aiTranscript, getAiSettings, pushAiTurn } from "@/lib/ai/settings"
+import { requestChatStream, type ChatMessage } from "@/lib/ai/transport"
 import { renderDesignViews, renderImageView } from "@/lib/ai/vision"
+import { getBounds } from "@/lib/geometry"
+import { slideFrame, slideTotal } from "@/lib/artboard"
 import { searchPixabay, type PixabayImageType } from "@/lib/pixabay"
+import { useAgent } from "@/store/useAgent"
+import { useDoc } from "@/store/useDoc"
+import type { Bounds } from "@/lib/types"
 
 export interface ChatOutcome {
   status: string
@@ -20,12 +27,14 @@ interface SearchRequest {
   count: number
 }
 
-type ChatMessage = { role: "system" | "user" | "assistant"; content: unknown }
-
 /** Rounds that may fetch a picture or search the stock library. */
 const MAX_LOOK_ROUNDS = 3
 const MAX_VIEWS = 3
 const MAX_SEARCHES = 2
+/** Minimum spacing between visual edits so the cursor can be followed. */
+const MIN_OP_GAP_MS = 110
+/** How long a removed element fades before it leaves the document. */
+const EXIT_MS = 260
 
 /**
  * Set once a provider rejects image parts. Keyed by model so switching to a
@@ -34,13 +43,21 @@ const MAX_SEARCHES = 2
 let visionKey = ""
 let visionRejected = false
 
-function modelKey(settings: AiSettings): string {
+function modelKey(settings: ReturnType<typeof getAiSettings>): string {
   return settings.mode === "byok" ? `byok|${settings.baseUrl}|${settings.model}` : "free"
 }
 
 function clip(value: string, max = 280): string {
   const clean = value.replace(/\s+/g, " ").trim()
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
 }
 
 export function parseModelReply(raw: string): { say: string; ops: unknown } | null {
@@ -200,31 +217,91 @@ async function buildSearchParts(requests: SearchRequest[]): Promise<unknown[]> {
   return parts
 }
 
-async function requestChat(
-  settings: AiSettings,
-  messages: ChatMessage[]
-): Promise<{ ok: true; content: string; truncated: boolean } | { ok: false; error: string }> {
-  const body: Record<string, unknown> = { mode: settings.mode, messages }
-  if (settings.mode === "byok") {
-    body.baseUrl = settings.baseUrl
-    body.apiKey = settings.apiKey
-    body.model = settings.model
+/* ------------------------------------------------------------------ */
+/* Live edit feedback                                                  */
+/* ------------------------------------------------------------------ */
+
+function unionOf(bounds: Bounds[]): Bounds | null {
+  if (bounds.length === 0) return null
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const b of bounds) {
+    minX = Math.min(minX, b.x)
+    minY = Math.min(minY, b.y)
+    maxX = Math.max(maxX, b.x + b.width)
+    maxY = Math.max(maxY, b.y + b.height)
   }
-  const response = await fetch("/api/ai/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  })
-  const payload = (await response.json().catch(() => null)) as {
-    content?: string
-    error?: string
-    truncated?: boolean
-  } | null
-  if (!response.ok || !payload) {
-    return { ok: false, error: payload?.error || "The assistant could not be reached." }
-  }
-  return { ok: true, content: payload.content || "", truncated: payload.truncated === true }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY, rotation: 0 }
 }
+
+function currentBounds(ids: string[]): Map<string, Bounds> {
+  const elements = useDoc.getState().elements
+  const result = new Map<string, Bounds>()
+  for (const id of ids) {
+    const el = elements.find((item) => item.id === id)
+    if (el) result.set(id, getBounds(el))
+  }
+  return result
+}
+
+function targetIds(op: Record<string, unknown>): string[] {
+  const ids = new Set<string>()
+  if (typeof op.id === "string") ids.add(op.id)
+  if (Array.isArray(op.ids)) {
+    for (const id of op.ids) if (typeof id === "string") ids.add(id)
+  }
+  return [...ids]
+}
+
+function changed(from: Bounds, to: Bounds): boolean {
+  return (
+    Math.abs(from.x - to.x) > 0.01 ||
+    Math.abs(from.y - to.y) > 0.01 ||
+    Math.abs(from.width - to.width) > 0.01 ||
+    Math.abs(from.height - to.height) > 0.01
+  )
+}
+
+/** Rough target for an operation before it is applied (helps slow images). */
+function predictedFocus(op: Record<string, unknown>): Bounds | null {
+  const doc = useDoc.getState()
+  const a = doc.artboard
+  if (op.op === "artboard") {
+    return { x: a.x + a.width / 2, y: a.y + a.height / 2, width: 0, height: 0, rotation: 0 }
+  }
+  if (op.op === "update" && typeof op.id === "string") {
+    const el = doc.elements.find((item) => item.id === op.id)
+    if (!el) return null
+    const bounds = getBounds(el)
+    const patch = isRecord(op.patch) ? op.patch : op
+    if (typeof patch.x === "number") bounds.x = patch.x
+    if (typeof patch.y === "number") bounds.y = patch.y
+    if (typeof patch.width === "number") bounds.width = patch.width
+    if (typeof patch.height === "number") bounds.height = patch.height
+    return bounds
+  }
+  if (op.op !== "add" && op.op !== "image" && op.op !== "svg") return null
+  if (typeof op.x !== "number" || typeof op.y !== "number") return null
+  let x = op.x
+  let y = op.y
+  const width = typeof op.width === "number" ? op.width : 0
+  const height = typeof op.height === "number" ? op.height : 0
+  if (typeof op.slide === "number" && a.slides) {
+    const index = Math.floor(op.slide)
+    if (index >= 0 && index < slideTotal(a)) {
+      const frame = slideFrame(a, index)
+      x += frame.x
+      y += frame.y
+    }
+  }
+  return { x: x + width / 2, y: y + height / 2, width: 0, height: 0, rotation: 0 }
+}
+
+/* ------------------------------------------------------------------ */
+/* Chat                                                                */
+/* ------------------------------------------------------------------ */
 
 export async function sendAiEdit(
   message: string,
@@ -247,6 +324,7 @@ export async function sendAiEdit(
       userContent = [{ type: "text", text: message }, ...pictures]
     }
   }
+  onStatus?.("Editing…")
 
   let messages: ChatMessage[] = [
     { role: "system", content: buildSystemPrompt() },
@@ -257,115 +335,189 @@ export async function sendAiEdit(
   let fallbackUsed = false
   let final: { say: string; ops: unknown } | null = null
   let appliedTotal = 0
+  let historyStarted = false
+  let lastOpAt = 0
   const issues: ApplyIssue[] = []
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  const gap = reduceMotion ? 0 : MIN_OP_GAP_MS
+  const exitDelay = reduceMotion ? 0 : EXIT_MS
 
-  for (;;) {
-    const sent = await requestChat(settings, messages)
-    if (!sent.ok) {
-      // Some own-key models cannot take images. Retry once without them and
-      // stop attaching for this model session.
-      if (!fallbackUsed && hasImages(messages)) {
-        fallbackUsed = true
-        lookRounds = 0
-        visionRejected = true
-        messages = disabledInput(messages)
-        continue
-      }
-      if (appliedTotal > 0) {
-        return {
-          status: `Applied ${appliedTotal} edit${appliedTotal === 1 ? "" : "s"}, then stopped: ${sent.error}`,
-          remaining: null,
-          ok: true,
-        }
-      }
-      return { status: sent.error, remaining: null, ok: false }
-    }
-    const parsed = parseModelReply(sent.content)
-    if (!parsed) {
-      const reason = sent.truncated
-        ? "That edit was too large for one reply. Ask for one or two slides at a time."
-        : "Couldn't read that edit."
-      return {
-        status:
-          appliedTotal > 0
-            ? `Applied ${appliedTotal} edit${appliedTotal === 1 ? "" : "s"}, then stopped: ${reason}`
-            : reason,
-        remaining: null,
-        ok: appliedTotal > 0,
-      }
-    }
-    const searches = searchRequests(parsed.ops)
-    const views = viewRequests(parsed.ops)
-    if (searches.length === 0 && views.length === 0) {
-      final = parsed
-      break
-    }
-    if (lookRounds <= 0) {
-      // Out of look rounds: treat it as final and apply its edits.
-      final = parsed
-      break
-    }
-    lookRounds -= 1
-    // Apply this round's edits before showing the model the result. Otherwise
-    // a reply that both edits and searches would lose its edits, and a view
-    // would show a design that ignores them.
-    const ran = await applyOps(parsed.ops)
-    appliedTotal += ran.applied
-    issues.push(...ran.errors)
-    const parts: unknown[] = []
-    if (ran.applied > 0) {
-      parts.push({
-        type: "text",
-        text: `Applied ${ran.applied} edit${ran.applied === 1 ? "" : "s"} from your last reply. Do not repeat them.`,
-      })
-    }
-    if (ran.errors.length > 0) {
-      parts.push({
-        type: "text",
-        text: `Some operations were skipped: ${ran.errors
-          .slice(0, 3)
-          .map((issue) => issue.message)
-          .join("; ")}`,
-      })
-    }
-    if (searches.length > 0) {
-      onStatus?.("Searching Pixabay…")
-      parts.push(...(await buildSearchParts(searches)))
-    }
-    if (views.length > 0) {
-      onStatus?.("Looking closer…")
-      parts.push(...(await buildViewParts(views)))
-    }
-    messages = [
-      ...messages,
-      { role: "assistant", content: sent.content },
-      { role: "user", content: parts },
-    ]
-  }
+  const runOp = async (op: Record<string, unknown>): Promise<void> => {
+    if (op.op === "view" || op.op === "search") return
+    const wait = gap - (Date.now() - lastOpAt)
+    if (wait > 0) await sleep(wait)
+    const agent = useAgent.getState()
+    const ids = targetIds(op)
+    const before = currentBounds(ids)
+    const removing = op.op === "remove"
 
-  if (final) {
-    const result = await applyOps(final.ops)
+    // Move the cursor to the target before the edit lands.
+    const beforeBounds = unionOf([...before.values()])
+    const predicted = beforeBounds ?? predictedFocus(op)
+    if (predicted) agent.moveTo(predicted)
+
+    if (removing && ids.length > 0) {
+      for (const id of ids) agent.exit(id)
+      if (exitDelay > 0) await sleep(exitDelay)
+    }
+
+    let result: ApplyResult
+    try {
+      result = await applyOps(op, { history: !historyStarted })
+    } catch {
+      issues.push({ index: -1, message: "That operation could not be applied." })
+      lastOpAt = Date.now()
+      return
+    }
+    if (result.applied > 0) historyStarted = true
     appliedTotal += result.applied
     issues.push(...result.errors)
-  }
-  const first = issues[0]?.message
-  // Never report success for an edit that did not land.
-  if (appliedTotal === 0 && issues.length > 0) {
-    return {
-      status: `Couldn't apply that: ${clip(first ?? "unknown error", 300)}`,
-      remaining: null,
-      ok: false,
+
+    for (const id of result.createdIds) agent.enter(id)
+    if (!removing) {
+      const after = currentBounds([...ids, ...result.createdIds])
+      for (const [id, from] of before) {
+        const to = after.get(id)
+        if (to && changed(from, to)) agent.motion(id, from, to)
+      }
     }
+
+    const focusIds = removing ? [] : [...ids, ...result.createdIds]
+    const focus = unionOf([
+      ...(removing ? before.values() : currentBounds(focusIds).values()),
+    ])
+    if (focus) agent.moveTo(focus)
+    lastOpAt = Date.now()
   }
-  if (final) {
-    pushAiTurn("user", message)
-    pushAiTurn("assistant", JSON.stringify(final))
+
+  const applyAll = async (ops: unknown): Promise<void> => {
+    for (const op of opList(ops)) await runOp(op)
   }
-  const say = clip(final?.say || (appliedTotal > 0 ? "Edited." : "No changes."), 2000)
-  const skipped =
-    issues.length > 0
-      ? ` ${issues.length} skipped${first ? `: ${clip(first, 240)}` : "."}`
-      : ""
-  const prefix = issues.length > 0 ? `Partially applied · ${say}` : say
-  return { status: `${prefix}${skipped}`, remaining: null, ok: true }
+
+  try {
+    for (;;) {
+      onStatus?.("Editing…")
+      const parser = createOpStream()
+      let streamed = 0
+      let queue: Promise<void> = Promise.resolve()
+      const enqueue = (op: Record<string, unknown>): void => {
+        streamed += 1
+        queue = queue.then(() => runOp(op))
+      }
+      const roundAppliedBefore = appliedTotal
+      const roundIssueBefore = issues.length
+
+      const reply = await requestChatStream(settings, messages, (delta) => {
+        for (const op of parser.push(delta)) enqueue(op)
+      })
+      await queue
+
+      if (streamed === 0 && reply.content) {
+        const fallback = parseModelReply(reply.content)
+        if (fallback) await applyAll(fallback.ops)
+      }
+
+      if (!reply.ok) {
+        // Some own-key models cannot take images. Retry once without them, but
+        // only while nothing has been applied (a retry would repeat work).
+        if (!fallbackUsed && appliedTotal === 0 && hasImages(messages)) {
+          fallbackUsed = true
+          lookRounds = 0
+          visionRejected = true
+          messages = disabledInput(messages)
+          continue
+        }
+        if (appliedTotal > 0) {
+          return {
+            status: `Applied ${appliedTotal} edit${appliedTotal === 1 ? "" : "s"}, then stopped: ${reply.error}`,
+            remaining: null,
+            ok: true,
+          }
+        }
+        return { status: reply.error, remaining: null, ok: false }
+      }
+
+      const parsed = parseModelReply(reply.content)
+      if (!parsed) {
+        const reason = reply.truncated
+          ? "That edit was too large for one reply. Ask for one or two slides at a time."
+          : "Couldn't read that edit."
+        return {
+          status:
+            appliedTotal > 0
+              ? `Applied ${appliedTotal} edit${appliedTotal === 1 ? "" : "s"}, then stopped: ${reason}`
+              : reason,
+          remaining: null,
+          ok: appliedTotal > 0,
+        }
+      }
+
+      const searches = searchRequests(parsed.ops)
+      const views = viewRequests(parsed.ops)
+      if (searches.length === 0 && views.length === 0) {
+        final = parsed
+        break
+      }
+      if (lookRounds <= 0) {
+        final = parsed
+        break
+      }
+      lookRounds -= 1
+
+      const parts: unknown[] = []
+      const roundApplied = appliedTotal - roundAppliedBefore
+      if (roundApplied > 0) {
+        parts.push({
+          type: "text",
+          text: `Applied ${roundApplied} edit${roundApplied === 1 ? "" : "s"} from your last reply. Do not repeat them.`,
+        })
+      }
+      const roundIssues = issues.slice(roundIssueBefore)
+      if (roundIssues.length > 0) {
+        parts.push({
+          type: "text",
+          text: `Some operations were skipped: ${roundIssues
+            .slice(0, 3)
+            .map((issue) => issue.message)
+            .join("; ")}`,
+        })
+      }
+      if (searches.length > 0) {
+        onStatus?.("Searching Pixabay…")
+        parts.push(...(await buildSearchParts(searches)))
+      }
+      if (views.length > 0) {
+        onStatus?.("Looking closer…")
+        parts.push(...(await buildViewParts(views)))
+      }
+      messages = [
+        ...messages,
+        { role: "assistant", content: reply.content },
+        { role: "user", content: parts },
+      ]
+    }
+
+    const first = issues[0]?.message
+    // Never report success for an edit that did not land.
+    if (appliedTotal === 0 && issues.length > 0) {
+      return {
+        status: `Couldn't apply that: ${clip(first ?? "unknown error", 300)}`,
+        remaining: null,
+        ok: false,
+      }
+    }
+    if (final) {
+      pushAiTurn("user", message)
+      pushAiTurn("assistant", JSON.stringify(final))
+    }
+    const say = clip(final?.say || (appliedTotal > 0 ? "Edited." : "No changes."), 2000)
+    const skipped =
+      issues.length > 0
+        ? ` ${issues.length} skipped${first ? `: ${clip(first, 240)}` : "."}`
+        : ""
+    const prefix = issues.length > 0 ? `Partially applied · ${say}` : say
+    return { status: `${prefix}${skipped}`, remaining: null, ok: true }
+  } finally {
+    useAgent.getState().hide()
+  }
 }

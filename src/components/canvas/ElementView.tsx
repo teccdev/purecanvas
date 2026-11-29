@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react"
+import { memo, useEffect, useState, type CSSProperties } from "react"
 import { getLucideIcon, loadMaterialIcon, type MaterialIconData } from "@/lib/icons"
 import { useAssetUrl } from "@/lib/imageCache"
 import { catmullRomPath } from "@/lib/geometry"
@@ -7,7 +7,7 @@ import { shadowId } from "@/lib/shadow"
 import { shapePath } from "@/lib/shapes"
 import { imagePlacement } from "@/lib/crop"
 import { fontString, wrapText } from "@/lib/text"
-import type { Element, IconElement, ImageElement, LineElement, Shadow, ShapeElement, StrokeElement, SvgElement, TextElement } from "@/lib/types"
+import type { Bounds, Element, IconElement, ImageElement, LineElement, Shadow, ShapeElement, StrokeElement, SvgElement, TextElement } from "@/lib/types"
 import { uid } from "@/lib/id"
 
 /** Padding around an element's bounds so the shadow isn't clipped. */
@@ -341,14 +341,63 @@ function BoxTransform({ el }: { el: Element }) {
   return `translate(${el.x} ${el.y}) rotate(${el.rotation} ${el.width / 2} ${el.height / 2})`
 }
 
+export interface AgentElementAnim {
+  kind: "enter" | "exit" | "motion"
+  from?: Bounds
+  to?: Bounds
+  run?: boolean
+}
+
+function agentStyleFor(el: Element, anim?: AgentElementAnim): CSSProperties | undefined {
+  if (!anim) return undefined
+  if (anim.kind === "enter") {
+    return { animation: "agent-fade-in 320ms ease-out both" }
+  }
+  if (anim.kind === "exit") {
+    return { animation: "agent-fade-out 240ms ease-in both" }
+  }
+  if (!anim.from || !anim.to) return undefined
+  const { from, to } = anim
+  const dx = from.x - to.x
+  const dy = from.y - to.y
+  if (anim.run) {
+    return {
+      transform: "none",
+      transition: "transform 420ms cubic-bezier(0.22, 0.9, 0.26, 1)",
+      willChange: "transform",
+    }
+  }
+  // A box element is drawn in local coordinates under its translate/rotate
+  // transform, so rotate the world-space delta back into that local space.
+  const angle = (-(to.rotation ?? 0) * Math.PI) / 180
+  const lx = dx * Math.cos(angle) - dy * Math.sin(angle)
+  const ly = dx * Math.sin(angle) + dy * Math.cos(angle)
+  const sx = to.width > 0 ? from.width / to.width : 1
+  const sy = to.height > 0 ? from.height / to.height : 1
+  // Lines and strokes have no box to scale, and text glyphs should not stretch
+  // just because the box width changed, so those only glide.
+  const pointBased = el.type === "line" || el.type === "stroke"
+  const scaleAllowed = !pointBased && el.type !== "text"
+  return {
+    transform: scaleAllowed
+      ? `translate(${lx}px, ${ly}px) scale(${sx}, ${sy})`
+      : `translate(${lx}px, ${ly}px)`,
+    transformOrigin: "0 0",
+    transition: "none",
+    willChange: "transform",
+  }
+}
+
 export const ElementView = memo(function ElementView({
   el,
   editing,
   cropping,
+  agentAnim,
 }: {
   el: Element
   editing?: boolean
   cropping?: boolean
+  agentAnim?: AgentElementAnim
 }) {
   if (el.hidden) return null
   const isPointBased = el.type === "line" || el.type === "stroke"
@@ -364,17 +413,22 @@ export const ElementView = memo(function ElementView({
       style={{ pointerEvents: el.locked ? "none" : "auto" }}
     >
       {shadow && <ShadowFilter el={el} />}
-      <ElementInner el={el} editing={editing} cropping={cropping} />
-      {!isPointBased && (
-        <rect
-          x={0}
-          y={0}
-          width={el.width}
-          height={el.height}
-          fill="transparent"
-          pointerEvents="all"
-        />
-      )}
+      <g
+        className={agentAnim ? "agent-anim" : undefined}
+        style={agentStyleFor(el, agentAnim)}
+      >
+        <ElementInner el={el} editing={editing} cropping={cropping} />
+        {!isPointBased && (
+          <rect
+            x={0}
+            y={0}
+            width={el.width}
+            height={el.height}
+            fill="transparent"
+            pointerEvents="all"
+          />
+        )}
+      </g>
     </g>
   )
 })

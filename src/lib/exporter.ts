@@ -257,6 +257,9 @@ export async function buildSvg(
 
   const wrapper = document.createElementNS(SVG_NS, "g")
   if (sceneRootEl) wrapper.innerHTML = sceneRootEl.innerHTML
+  // Live-edit animations are transient; never bake their transforms into an
+  // export made while the assistant is still working.
+  wrapper.querySelectorAll(".agent-anim").forEach((node) => node.removeAttribute("style"))
 
   // Only the requested elements make it into the export — this also drops
   // in-progress drafts, and for a selection export everything that isn't

@@ -808,7 +808,12 @@ function opList(input: unknown): unknown[] | null {
   return null
 }
 
-export async function applyOps(input: unknown): Promise<ApplyResult> {
+export interface ApplyOptions {
+  /** Push a history entry before writing. Default true. */
+  history?: boolean
+}
+
+export async function applyOps(input: unknown, options: ApplyOptions = {}): Promise<ApplyResult> {
   const list = opList(input)
   if (!list) {
     return {
@@ -1212,7 +1217,7 @@ export async function applyOps(input: unknown): Promise<ApplyResult> {
   }
 
   if (dirty) {
-    useDoc.getState().pushHistory()
+    if (options.history !== false) useDoc.getState().pushHistory()
     useDoc.setState({ elements: dissolveSingletonGroups(elements), artboard })
     const alive = new Set(useDoc.getState().elements.map((el) => el.id))
     const current = useUI.getState().selectedIds.filter((id) => alive.has(id))

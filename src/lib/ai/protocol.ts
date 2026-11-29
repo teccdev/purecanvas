@@ -122,7 +122,7 @@ Operations:
 - {"op":"ungroup","ids":["..."]}
 - {"op":"artboard","patch":{"width":1920,"height":1080,"background":"#ffffff","slides":false,"slideCount":1,"slideAxis":"horizontal"}}
 - {"op":"svg","markup":"<svg viewBox=\\"0 0 100 100\\">...</svg>","x":0,"y":0,"width":240,"height":180}
-- {"op":"image","href":"https://... or data:image/...","x":0,"y":0,"width":320,"height":180}
+- {"op":"image","href":"https://... or data:image/...","x":0,"y":0,"width":320,"height":180} — also accepts opacity, rotation, radius, stroke, strokeWidth, shadow, layer, and slide.
 - {"op":"search","q":"mountains at sunset","type":"photo|illustration|vector","count":6} — in the in-app chat, searches Pixabay stock images and returns real image URLs in the next turn. Other operations in the same reply are applied before the results return. Then add a photo with the image operation using that exact URL. Never invent stock image URLs.
 - {"op":"view","target":"canvas"} or {"op":"view","target":"image","id":"..."} — ask to see a rendered picture of the whole design or of one image element in detail. Use the element id of the image (not its assetId). Rendered pictures are already attached to every user message when the model can see images, so request a view mainly for a specific image element or after a large change. A view is rendered after the other operations in the same reply are applied, so it shows your changes. At most two views per message.
 
@@ -1228,7 +1228,7 @@ export async function applyOps(input: unknown, options: ApplyOptions = {}): Prom
       continue
     }
     if (raw.op === "svg") {
-      const allowed = new Set(["op", "markup", "x", "y", "width", "height", "id", "name", "opacity", "rotation", "slide", "layer"])
+      const allowed = new Set(["op", "markup", "x", "y", "width", "height", "id", "name", "opacity", "rotation", "slide", "layer", "shadow"])
       const unknown = Object.keys(raw).find((key) => !allowed.has(key))
       if (unknown) {
         fail(index, `Unknown field "${unknown}".`)
@@ -1286,6 +1286,12 @@ export async function applyOps(input: unknown, options: ApplyOptions = {}): Prom
         fail(index, "Invalid name.")
         continue
       }
+      const shadow =
+        "shadow" in raw ? parseShadow(raw.shadow) : (useUI.getState().defaults.shadow ?? null)
+      if (shadow === "bad") {
+        fail(index, "Invalid shadow.")
+        continue
+      }
       const element = {
         id,
         type: "svg" as const,
@@ -1298,7 +1304,7 @@ export async function applyOps(input: unknown, options: ApplyOptions = {}): Prom
         rotation,
         opacity,
         name: name || undefined,
-        shadow: useUI.getState().defaults.shadow ?? null,
+        shadow,
       }
       if (layerValue == null) elements.push(element)
       else elements.splice(Math.min(Math.floor(layerValue), elements.length), 0, element)
@@ -1308,7 +1314,24 @@ export async function applyOps(input: unknown, options: ApplyOptions = {}): Prom
       continue
     }
     if (raw.op === "image") {
-      const allowed = new Set(["op", "href", "x", "y", "width", "height", "id", "name", "slide", "layer"])
+      const allowed = new Set([
+        "op",
+        "href",
+        "x",
+        "y",
+        "width",
+        "height",
+        "id",
+        "name",
+        "slide",
+        "layer",
+        "opacity",
+        "rotation",
+        "radius",
+        "stroke",
+        "strokeWidth",
+        "shadow",
+      ])
       const unknown = Object.keys(raw).find((key) => !allowed.has(key))
       if (unknown) {
         fail(index, `Unknown field "${unknown}".`)
@@ -1376,6 +1399,17 @@ export async function applyOps(input: unknown, options: ApplyOptions = {}): Prom
         image.stroke = defaults.imageStroke
         image.strokeWidth = defaults.imageStrokeWidth
         image.shadow = defaults.shadow ?? null
+        const extras: Record<string, unknown> = {}
+        for (const key of ["opacity", "rotation", "radius", "stroke", "strokeWidth", "shadow"]) {
+          if (key in raw) extras[key] = raw[key]
+        }
+        if (Object.keys(extras).length > 0) {
+          const problem = applyPatch(image, extras)
+          if (problem) {
+            fail(index, problem)
+            continue
+          }
+        }
         if (layerValue == null) elements.push(image)
         else elements.splice(Math.min(Math.floor(layerValue), elements.length), 0, image)
         createdIds.push(image.id)

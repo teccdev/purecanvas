@@ -28,8 +28,12 @@ await window.purecanvas.apply([
 `apply` takes an operations array, `{ say, ops }`, or one operation object.
 It works even when the Edit with AI chat is turned off. Elements carry a `layer`
 index (0 = bottom); set it in an update patch or on an add to prevent unwanted
-overlap. In slides mode the scene also lists each slide's frame, and add/image
-operations accept `slide` to place content relative to that slide. In the
+overlap. In slides mode the scene also lists each slide's frame, and each
+element has a `slide` index plus `local` bounds relative to that slide.
+Add/image operations accept `slide` to place content relative to it, and update
+patches use slide-relative `x`/`y` when `slide` is present. Use
+`{"op":"align","ids":[...],"slide":3,"horizontal":"center","vertical":"center","offsetY":40}`
+to center or edge-align existing objects. In the
 in-app chat, a picture of every slide is attached to each message on models
 with vision, a `{"op":"view"}` operation asks for a detailed view of one placed
 image, and a `{"op":"search"}` operation searches Pixabay and returns real image

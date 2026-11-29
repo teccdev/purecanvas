@@ -19,11 +19,16 @@ Coordinates are world units. `x` and `y` are the top-left of an element's box. L
 
 Every element in the scene has a `layer` index: 0 is the bottom, the highest index paints on top. Set `layer` in an update patch, or on an add, image, or svg operation, to control overlap (for example, put a full-frame background at layer 0). Setting a layer moves only that element; members of a group are separate elements and each has its own layer.
 
-When the artboard is in slides mode, `getScene()` also returns `slides`, an array of `{ index, x, y, width, height }` world-space frames, and every element has a `slide` index (or `null` when it sits outside every slide). Slides flow left to right (or top to bottom) with a 64px gap. Give `slide` to an add, image, or svg operation to place it on that slide: `x` and `y` are then measured from the slide's top-left, and omitted coordinates center it in the slide. Set `slide` in an update patch to move an element to another slide. Keep a slide's content inside its frame.
+When the artboard is in slides mode, `getScene()` also returns `slides`, an array of `{ index, x, y, width, height }` world-space frames. Every element has a `slide` index (0-based, or `null` when it sits outside every slide) and, when it is on a slide, a `local` `{ x, y, width, height }` measured from that slide's top-left. Slides flow left to right (or top to bottom) with a 64px gap.
+
+Give `slide` to an add, image, or svg operation to place it on that slide: `x` and `y` are then measured from the slide's top-left, and omitted coordinates center it in the slide. In an update patch, `slide` moves the element to another slide; if the patch also has `x` or `y`, those are measured from the target slide's top-left (an omitted axis keeps its offset). Without `slide`, `x` and `y` are world coordinates, so passing slide-local values without it puts the element on the first slide. Prefer `align` for centering and edges. Keep a slide's content inside its frame, ideally with a 64px margin.
+
+You are the designer: when the user asks you to use an existing object or wants a polished layout, move and resize it as needed. Do not leave a dropped logo at a random spot or tiny size; a logo is usually 8-15% of the slide width and sits on a margin or in the header. Align slightly-off-center objects, and use `align` offsets for requests like "a little below center".
 
 ## Operations
 
-- `{"op":"update","id":"...","patch":{}}`
+- `{"op":"update","id":"...","patch":{}}` — with `slide`, patch `x`/`y` are relative to that slide; without it they are world coordinates.
+- `{"op":"align","ids":["..."],"slide":3,"horizontal":"left|center|right","vertical":"top|center|bottom","margin":64,"offsetX":0,"offsetY":40}` — center or edge-align the group's combined box on a slide. `slide` is 0-based; both axes default to center. Example: a 200x80 object horizontally centered on the fourth slide, 40px below center: `{"op":"align","ids":["..."],"slide":3,"horizontal":"center","vertical":"center","offsetY":40}`.
 - `{"op":"add","type":"text|shape|line|icon|stroke", ...fields}` — omitted style fields use the current tool defaults. New objects land in the center of the view when `x` and `y` are omitted.
 - `{"op":"remove","ids":["..."]}`
 - `{"op":"duplicate","ids":["..."]}`

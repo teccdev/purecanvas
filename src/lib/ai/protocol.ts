@@ -1,6 +1,6 @@
 import { MAX_SLIDES, normalizeArtboard, slideFrame, slideTotal } from "@/lib/artboard"
 import { createImageElement } from "@/lib/assets"
-import { boundsOfPoints } from "@/lib/geometry"
+import { boundsOfPoints, getBounds } from "@/lib/geometry"
 import { dissolveSingletonGroups, remapGroupIds } from "@/lib/groups"
 import { resolveLucideName, resolveMaterialName, sanitizeSvgMarkup } from "@/lib/icons"
 import { ensureFontLoaded } from "@/lib/fonts"
@@ -10,6 +10,7 @@ import { useDoc } from "@/store/useDoc"
 import { useUI } from "@/store/useUI"
 import type {
   Artboard,
+  Bounds,
   Camera,
   Element,
   ElementType,
@@ -75,9 +76,17 @@ export interface SlideInfo {
   height: number
 }
 
+export interface LocalBounds {
+  /** Position and size relative to the slide's top-left. */
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface Scene {
   /** Painting order: `layer` 0 is the bottom element. */
-  elements: Array<Element & { layer: number; slide?: number | null }>
+  elements: Array<Element & { layer: number; slide?: number | null; local?: LocalBounds }>
   artboard: Artboard
   /** World-space frames, present only when the artboard is in slides mode. */
   slides?: SlideInfo[]
@@ -100,10 +109,11 @@ const SCHEMA = `You edit a PureCanvas design by returning JSON only, in this sha
 {"say":"short status for the user","ops":[]}
 
 At most ${MAX_OPS} operations. Do not invent fields. Locked elements cannot be edited.
-Coordinates are world units. Later elements paint on top. Ids are strings you may omit on create.
+Coordinates are world units. Later elements paint on top. Ids are strings you may omit on create. Ignore the camera; it is not part of the design.
 
 Operations:
-- {"op":"update","id":"...","patch":{}} — patch stored fields of that element. Include layer to reorder it, or slide to move it to another slide.
+- {"op":"update","id":"...","patch":{}} — patch stored fields of that element. Include layer to reorder it, or slide to move it to another slide. With slide, patch x and y are measured from that slide's top-left; without slide they are world coordinates.
+- {"op":"align","ids":["..."],"slide":0,"horizontal":"left|center|right","vertical":"top|center|bottom","margin":64,"offsetX":0,"offsetY":40} — move the group so its combined box is centered or edge-aligned on that slide. horizontal and vertical default to center. margin insets edge alignment. offsets nudge after alignment. slide is 0-based.
 - {"op":"add","type":"text|shape|line|icon|stroke", ...fields} — omitted style fields use the current tool defaults. layer / slide / width / height / x / y are accepted.
 - {"op":"remove","ids":["..."]}
 - {"op":"duplicate","ids":["..."]}
@@ -118,12 +128,20 @@ Operations:
 
 Layers: each element in the scene has a layer index. 0 is the bottom, the highest index paints on top. Use layer in an update patch, or on an add, image, or svg operation, to control overlap (for example, put a background at layer 0).
 
-Slides: when the artboard has slides enabled, the scene includes a slides array with the world-space frame of every slide, and each element has a slide index (or null when it sits outside every slide). Slides flow left to right (or top to bottom) with a 64px gap, so each slide is a separate area of the world. To build a deck:
+Slides: when the artboard has slides enabled, the scene includes a slides array with the world-space frame of every slide. Each element has a slide index (0-based: 0 is the first slide, or null when it sits outside every slide) and, when it is on a slide, a local {x, y, width, height} measured from that slide's top-left. Slides flow left to right (or top to bottom) with a 64px gap, so each slide is a separate area of the world. To build a deck:
 - turn slides on and set the count in the same patch if needed: {"op":"artboard","patch":{"slides":true,"slideCount":5}}
-- on an add, image, or svg operation give slide: 0 for the first slide, 1 for the second, and so on. x and y are then measured from that slide's top-left corner, not the world origin. With no x or y, the element is centered in that slide.
-- on an update patch, slide moves the element to that slide while keeping its relative position.
-- keep all of a slide's content inside that slide's width and height.
+- on an add, image, or svg operation give slide and measure x and y from that slide's top-left. With no x or y, the element is centered in that slide.
+- on an update patch, slide moves the element to that slide while keeping its relative position. If the patch also contains x or y, those are measured from the target slide's top-left; an omitted axis keeps its current offset.
+- never pass slide-local x or y without slide: they are world coordinates and will land on or near the first slide.
+- prefer align for centering and edges. It is 0-based too: slide 3 is the fourth slide. To center a 200x80 object horizontally on the fourth slide, 40px below center: {"op":"align","ids":["..."],"slide":3,"horizontal":"center","vertical":"center","offsetY":40}
+- keep all of a slide's content inside that slide, ideally with a 64px margin.
 For a large deck, finish each slide completely before starting the next. If the operation limit would be exceeded, stop and name the slides that are still empty in say.
+
+Design sense: you are the designer, not just an operator. Look at the rendered slides and each element's local bounds before deciding.
+- Existing objects are part of the composition. When the user asks you to use one, or asks for a polished result, move and resize it as needed. Never leave a logo or image at the random spot where it was dropped.
+- A placed logo is usually 8-15% of the slide width and sits on a margin or in the header. Scale and align it in the same reply.
+- If an object is slightly off-center, align it. If the user asks for something slightly below center, give align an offsetY instead of centering exactly.
+- Use consistent margins and spacing, and keep changes relevant. Do not redesign unrelated content.
 
 Element fields:
 - common: x, y, width, height, rotation, opacity (0-1), name, hidden, locked, shadow {color, blur, offsetX, offsetY, opacity}, groupName
@@ -659,6 +677,21 @@ function slideValue(raw: unknown, a: Artboard): number | null {
   return Math.floor(index)
 }
 
+function unionBoundsOf(bounds: Bounds[]): Bounds {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const b of bounds) {
+    minX = Math.min(minX, b.x)
+    minY = Math.min(minY, b.y)
+    maxX = Math.max(maxX, b.x + b.width)
+    maxY = Math.max(maxY, b.y + b.height)
+  }
+  if (!Number.isFinite(minX)) return { x: 0, y: 0, width: 0, height: 0, rotation: 0 }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY, rotation: 0 }
+}
+
 function applyUpdate(
   elements: Element[],
   artboard: Artboard,
@@ -679,17 +712,30 @@ function applyUpdate(
   const hasSlide = "slide" in patch
   const targetSlide = hasSlide ? slideValue(patch.slide, artboard) : null
   if (hasSlide && targetSlide == null) return "Invalid slide."
+  // With a slide, update x/y are slide-relative, matching add/image/svg. That
+  // is what the model means when it says "center this on slide 4"; treating
+  // them as world coordinates put objects under slide 1.
+  const hasX = "x" in patch
+  const hasY = "y" in patch
+  const localX = hasSlide && hasX ? num(patch.x, -1e6, 1e6) : null
+  const localY = hasSlide && hasY ? num(patch.y, -1e6, 1e6) : null
+  if (hasSlide && hasX && localX == null) return "Invalid x."
+  if (hasSlide && hasY && localY == null) return "Invalid y."
   const stored = { ...patch }
   delete stored.layer
   delete stored.slide
+  if (hasSlide) {
+    if (hasX) delete stored.x
+    if (hasY) delete stored.y
+  }
   const before = JSON.stringify(current)
   let next = structuredClone(current)
   const strokeOrigin = next.type === "stroke" ? { x: next.x, y: next.y } : null
   const problem = applyPatch(next, stored)
   if (problem) return problem
-  if (next.type === "line") next = finishLine(current as LineElement, next, patch)
+  if (next.type === "line") next = finishLine(current as LineElement, next, stored)
   if (next.type === "stroke") {
-    if (!("points" in patch) && strokeOrigin && (next.x !== strokeOrigin.x || next.y !== strokeOrigin.y)) {
+    if (!("points" in stored) && strokeOrigin && (next.x !== strokeOrigin.x || next.y !== strokeOrigin.y)) {
       const dx = next.x - strokeOrigin.x
       const dy = next.y - strokeOrigin.y
       next = placeStroke({
@@ -701,7 +747,23 @@ function applyUpdate(
     }
   }
   if (next.type === "text") ensureFontLoaded(next.fontFamily, [next.fontWeight])
-  if (targetSlide != null) next = moveToSlide(next, artboard, targetSlide)
+  if (targetSlide != null) {
+    if (hasX || hasY) {
+      const frame = slideFrame(artboard, targetSlide)
+      const from = slideIndexAt(artboard, next)
+      const fromFrame = from == null ? null : slideFrame(artboard, from)
+      const bounds = getBounds(next)
+      // Keep an omitted axis at its current offset; an element that was not on
+      // a slide is centered on that axis instead of being double-offset.
+      const relX = fromFrame ? bounds.x - fromFrame.x : (frame.width - bounds.width) / 2
+      const relY = fromFrame ? bounds.y - fromFrame.y : (frame.height - bounds.height) / 2
+      const targetX = frame.x + (hasX ? localX! : relX)
+      const targetY = frame.y + (hasY ? localY! : relY)
+      next = translateElement(next, targetX - bounds.x, targetY - bounds.y)
+    } else {
+      next = moveToSlide(next, artboard, targetSlide)
+    }
+  }
   const target = layerValue == null ? index : Math.min(Math.floor(layerValue), elements.length - 1)
   if (JSON.stringify(next) === before && target === index) return "noop"
   elements[index] = next
@@ -758,11 +820,25 @@ export function getScene(): Scene {
       })
     : undefined
   return {
-    elements: doc.elements.map((el, layer) => ({
-      ...summarize(structuredClone(el)),
-      layer,
-      ...(a.slides ? { slide: slideIndexAt(a, el) } : {}),
-    })),
+    elements: doc.elements.map((el, layer) => {
+      const slide = a.slides ? slideIndexAt(a, el) : null
+      const frame = slide == null ? null : slideFrame(a, slide)
+      return {
+        ...summarize(structuredClone(el)),
+        layer,
+        ...(a.slides ? { slide } : {}),
+        ...(frame
+          ? {
+              local: {
+                x: el.x - frame.x,
+                y: el.y - frame.y,
+                width: el.width,
+                height: el.height,
+              },
+            }
+          : {}),
+      }
+    }),
     artboard: structuredClone(a),
     ...(slides ? { slides } : {}),
     camera: { ...doc.camera },
@@ -771,11 +847,17 @@ export function getScene(): Scene {
 
 export function buildSystemPrompt(): string {
   const scene = getScene()
-  let payload: Record<string, unknown> = { ...scene }
+  // The camera is screen state, not design state; leaving it in the prompt
+  // invites the model to reason about view-space instead of slide coordinates.
+  let payload: Record<string, unknown> = {
+    elements: scene.elements,
+    artboard: scene.artboard,
+    ...(scene.slides ? { slides: scene.slides } : {}),
+  }
   let json = JSON.stringify(payload)
   if (json.length > SCENE_LIMIT) {
     payload = {
-      ...scene,
+      ...payload,
       elements: scene.elements.map((el) =>
         el.type === "stroke" ? { ...el, points: el.points.slice(0, 2) } : el,
       ),
@@ -888,6 +970,97 @@ export async function applyOps(input: unknown, options: ApplyOptions = {}): Prom
       if (result === "noop") continue
       if (result !== "ok") fail(index, result)
       else changed()
+      continue
+    }
+    if (raw.op === "align") {
+      const allowed = new Set([
+        "op",
+        "ids",
+        "id",
+        "slide",
+        "horizontal",
+        "vertical",
+        "margin",
+        "offsetX",
+        "offsetY",
+      ])
+      const unknown = Object.keys(raw).find((key) => !allowed.has(key))
+      if (unknown) {
+        fail(index, `Unknown field "${unknown}".`)
+        continue
+      }
+      const ids = idList(raw.ids, raw.id)
+      if (!Array.isArray(ids)) {
+        fail(index, ids.error)
+        continue
+      }
+      const found = requireIds(elements, ids)
+      if (typeof found === "string") {
+        fail(index, found)
+        continue
+      }
+      if (!artboard.enabled) {
+        fail(index, "Turn on the canvas area before aligning to it.")
+        continue
+      }
+      const horizontal = raw.horizontal ?? "center"
+      const vertical = raw.vertical ?? "center"
+      if (horizontal !== "left" && horizontal !== "center" && horizontal !== "right") {
+        fail(index, "horizontal must be left, center, or right.")
+        continue
+      }
+      if (vertical !== "top" && vertical !== "center" && vertical !== "bottom") {
+        fail(index, "vertical must be top, center, or bottom.")
+        continue
+      }
+      const margin = raw.margin == null ? 0 : num(raw.margin, 0, 10_000)
+      const offsetX = raw.offsetX == null ? 0 : num(raw.offsetX, -1e6, 1e6)
+      const offsetY = raw.offsetY == null ? 0 : num(raw.offsetY, -1e6, 1e6)
+      if (margin == null || offsetX == null || offsetY == null) {
+        fail(index, "Invalid alignment offset.")
+        continue
+      }
+      let targetFrame: Bounds | null = null
+      if ("slide" in raw) {
+        const target = slideValue(raw.slide, artboard)
+        if (target == null) {
+          fail(index, "Invalid slide.")
+          continue
+        }
+        targetFrame = slideFrame(artboard, target)
+      } else {
+        const bounds = unionBoundsOf(found.map((el) => getBounds(el)))
+        const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+        const total = slideTotal(artboard)
+        for (let i = 0; i < total; i++) {
+          const frame = slideFrame(artboard, i)
+          if (
+            center.x >= frame.x &&
+            center.x <= frame.x + frame.width &&
+            center.y >= frame.y &&
+            center.y <= frame.y + frame.height
+          ) {
+            targetFrame = frame
+            break
+          }
+        }
+        if (!targetFrame) targetFrame = slideFrame(artboard, 0)
+      }
+      const bounds = unionBoundsOf(found.map((el) => getBounds(el)))
+      let dx = offsetX
+      let dy = offsetY
+      if (horizontal === "left") dx += targetFrame.x + margin - bounds.x
+      else if (horizontal === "right") {
+        dx += targetFrame.x + targetFrame.width - margin - (bounds.x + bounds.width)
+      } else dx += targetFrame.x + (targetFrame.width - bounds.width) / 2 - bounds.x
+      if (vertical === "top") dy += targetFrame.y + margin - bounds.y
+      else if (vertical === "bottom") {
+        dy += targetFrame.y + targetFrame.height - margin - (bounds.y + bounds.height)
+      } else dy += targetFrame.y + (targetFrame.height - bounds.height) / 2 - bounds.y
+      if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) continue
+      const idSet = new Set(ids)
+      elements = elements.map((el) => (idSet.has(el.id) ? translateElement(el, dx, dy) : el))
+      changed()
       continue
     }
     if (raw.op === "add") {

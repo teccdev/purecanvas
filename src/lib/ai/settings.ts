@@ -1,3 +1,5 @@
+import { DEFAULT_DESIGN_SKILL, MAX_SKILL_CHARS } from "@/lib/ai/skill"
+
 export const DEFAULT_AI_BASE_URL = "https://openrouter.ai/api/v1"
 
 const STORAGE_KEY = "purecanvas-ai"
@@ -8,6 +10,8 @@ export interface AiSettings {
   baseUrl: string
   apiKey: string
   model: string
+  /** Extra design guidance appended to the system prompt. */
+  skill: string
 }
 
 const DEFAULTS: AiSettings = {
@@ -16,6 +20,7 @@ const DEFAULTS: AiSettings = {
   baseUrl: DEFAULT_AI_BASE_URL,
   apiKey: "",
   model: "",
+  skill: DEFAULT_DESIGN_SKILL,
 }
 
 let current = readSettings()
@@ -33,6 +38,10 @@ function readSettings(): AiSettings {
       baseUrl: typeof parsed.baseUrl === "string" && parsed.baseUrl.trim() ? parsed.baseUrl.trim() : DEFAULTS.baseUrl,
       apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
       model: typeof parsed.model === "string" ? parsed.model : "",
+      skill:
+        typeof parsed.skill === "string"
+          ? parsed.skill.slice(0, MAX_SKILL_CHARS)
+          : DEFAULTS.skill,
     }
   } catch {
     return { ...DEFAULTS }
@@ -46,6 +55,7 @@ export function getAiSettings(): AiSettings {
 export function setAiSettings(patch: Partial<AiSettings>): void {
   const next = { ...current, ...patch }
   if (next.mode !== "byok") next.mode = "free"
+  if (typeof next.skill === "string") next.skill = next.skill.slice(0, MAX_SKILL_CHARS)
   if (!next.enabled) transcript = []
   current = next
   try {

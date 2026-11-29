@@ -327,7 +327,7 @@ export async function sendAiEdit(
   onStatus?.("Editing…")
 
   let messages: ChatMessage[] = [
-    { role: "system", content: buildSystemPrompt() },
+    { role: "system", content: buildSystemPrompt(settings.skill) },
     ...aiTranscript(),
     { role: "user", content: userContent },
   ]

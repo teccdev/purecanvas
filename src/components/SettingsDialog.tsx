@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react"
+import { useSyncExternalStore, type CSSProperties } from "react"
 import { Settings } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -11,8 +11,12 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import { DEFAULT_AI_BASE_URL, getAiSettings, setAiSettings, subscribeAiSettings } from "@/lib/ai/settings"
+import { DEFAULT_DESIGN_SKILL, MAX_SKILL_CHARS } from "@/lib/ai/skill"
 import { cn } from "@/lib/utils"
+
+const fixedTextarea = { fieldSizing: "fixed" } as CSSProperties
 
 export function SettingsDialog() {
   const settings = useSyncExternalStore(subscribeAiSettings, getAiSettings, getAiSettings)
@@ -26,7 +30,7 @@ export function SettingsDialog() {
           </Button>
         }
       />
-      <DialogContent>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Settings</DialogTitle>
         </DialogHeader>
@@ -88,6 +92,32 @@ export function SettingsDialog() {
               </div>
             </form>
           )}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="ai-skill">Design skill</Label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={settings.skill === DEFAULT_DESIGN_SKILL}
+                onClick={() => setAiSettings({ skill: DEFAULT_DESIGN_SKILL })}
+              >
+                Revert
+              </Button>
+            </div>
+            <Textarea
+              id="ai-skill"
+              value={settings.skill}
+              maxLength={MAX_SKILL_CHARS}
+              spellCheck={false}
+              style={fixedTextarea}
+              onChange={(event) => setAiSettings({ skill: event.target.value })}
+              className="h-64 min-h-40 resize-y overflow-y-auto font-mono text-xs"
+            />
+            <p className="text-xs text-muted-foreground">
+              Added to every AI request. Describe the visual rules the assistant should follow.
+            </p>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

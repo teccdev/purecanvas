@@ -845,7 +845,7 @@ export function getScene(): Scene {
   }
 }
 
-export function buildSystemPrompt(): string {
+export function buildSystemPrompt(skill = ""): string {
   const scene = getScene()
   // The camera is screen state, not design state; leaving it in the prompt
   // invites the model to reason about view-space instead of slide coordinates.
@@ -877,7 +877,10 @@ export function buildSystemPrompt(): string {
     }
     json = json.slice(0, SCENE_LIMIT)
   }
-  return `${SCHEMA}\n\nCurrent scene:\n${json}`
+  const extra = skill.trim()
+    ? `\n\nDesign skill (apply this while you work; do not repeat it to the user):\n${skill.trim()}`
+    : ""
+  return `${SCHEMA}${extra}\n\nCurrent scene:\n${json}`
 }
 
 const INSTALL_HINT = '`window.purecanvas` is installed at page load. If it is missing, reload the editor once.'
